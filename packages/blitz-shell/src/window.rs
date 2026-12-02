@@ -488,8 +488,8 @@ impl<Rend: WindowRenderer> View<Rend> {
         true
     }
 
-    /// A redraw for a document update, paced to `FTS_MAX_FPS` (30 unless
-    /// set; 0 = unpaced). Clocks that each update the document at their own
+    /// A redraw for a document update, paced to `FTS_MAX_FPS` (unpaced
+    /// unless set, 30 on iOS; 0 = unpaced). Clocks that each update the document at their own
     /// rate (meters, visualisers, lamps) would otherwise interleave into a
     /// redraw at every vsync, each one painting the whole window. Input
     /// still redraws at once: it asks the window directly.
@@ -1329,10 +1329,16 @@ impl Pacing {
     }
 
     fn from_env(display_hz: Option<u32>) -> Self {
+        // FTS: unpaced unless `FTS_MAX_FPS` says (0 = unpaced): a document
+        // update asks the window for a frame, and the window draws it at the
+        // display's next refresh. A 30 fps default held every window to 30
+        // however cheap its frames were. iOS keeps its pace: its frames are
+        // drawn on the main thread inside event handling (see
+        // `wait_for_next`).
         let fps = std::env::var("FTS_MAX_FPS")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(30);
+            .unwrap_or(if cfg!(target_os = "ios") { 30 } else { 0 });
         // No threads to pace with in a browser; it paces itself.
         let fps = if cfg!(target_arch = "wasm32") { 0 } else { fps };
         Self {
