@@ -183,7 +183,7 @@ impl BaseDocument {
         // ancestors are restyled with it).
         damaged_log.sort_by(|a, b| b.0.cmp(&a.0));
         for (depth, what) in damaged_log.iter().take(4) {
-            eprintln!("layers: restyled at depth {depth}: {what}");
+            eprintln!("layers: restyled in document {} at depth {depth}: {what}", self.id());
         }
         // FTS: a keyframe animation of `transform` restyles its node with no
         // damage stylo reports, so the skip below never resolved its

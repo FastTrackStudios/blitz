@@ -2132,6 +2132,17 @@ impl BaseDocument {
         if hover_node_id == self.hover_node_id {
             return scrollbar_changed;
         }
+        // FTS: `FTS_LAYERS_LOG=1` says when the hovered element changes (its
+        // old and new ancestors are restyled).
+        if std::env::var_os("FTS_LAYERS_LOG").is_some() {
+            let name = |id: Option<NodeId>| {
+                id.and_then(|id| self.nodes.get(id)).and_then(|n| n.element_data()).map_or_else(String::new, |el| {
+                    let attrs: Vec<String> = el.attrs.iter().filter(|a| a.name.local.starts_with("data-") || &*a.name.local == "class").take(2).map(|a| format!("{}={:.30}", &*a.name.local, a.value)).collect();
+                    format!("<{} {}>", &*el.name.local, attrs.join(" "))
+                })
+            };
+            eprintln!("layers: hover {} -> {}", name(self.hover_node_id), name(hover_node_id));
+        }
 
         // FTS: only what is still in the document: a node detached since the
         // last layout (removed, not yet dropped) is not hovered or
