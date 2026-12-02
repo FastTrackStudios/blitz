@@ -136,6 +136,14 @@ impl BaseDocument {
         let mut damaged_log: Vec<(usize, String)> = Vec::new();
         let mut needs_layout = false;
         for (_, node) in self.nodes.iter_mut() {
+            // FTS: only what's in the document. A node outside it (made
+            // and not yet inserted, or kept to clone from, as Dioxus keeps
+            // its templates) is never laid out, so the clearing walk below
+            // never reaches its damage: counted, it said every frame was
+            // restyled, and no frame could reuse the page.
+            if !node.flags.is_in_document() {
+                continue;
+            }
             let Some(mut damage) = node.damage() else {
                 continue;
             };
