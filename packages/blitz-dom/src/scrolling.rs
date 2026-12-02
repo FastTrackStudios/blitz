@@ -298,6 +298,7 @@ impl BaseDocument {
                 if offset == initial {
                     return false;
                 }
+                self.scrolled = true;
 
                 if let Some(root) = self.try_root_element() {
                     let root_id = root.id;
@@ -327,6 +328,7 @@ impl BaseDocument {
                 if offset == initial {
                     return false;
                 }
+                self.scrolled = true;
 
                 let scroll_width = node.scroll_width();
                 let scroll_height = node.scroll_height();

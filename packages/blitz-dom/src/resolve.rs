@@ -131,6 +131,9 @@ impl BaseDocument {
             | RestyleDamage::REBUILD_STACKING_CONTEXT
             | RestyleDamage::RECALCULATE_OVERFLOW;
         let mut any_damage = false;
+        // FTS: `FTS_LAYERS_LOG=1` names what was restyled (a few a pass).
+        let log_damage = std::env::var_os("FTS_LAYERS_LOG").is_some();
+        let mut damaged_log: Vec<(usize, String)> = Vec::new();
         let mut needs_layout = false;
         for (_, node) in self.nodes.iter_mut() {
             let Some(mut damage) = node.damage() else {
@@ -142,6 +145,25 @@ impl BaseDocument {
                 }
                 damage.remove(LAYOUT_UNCHANGED);
                 node.set_damage(damage);
+            }
+            if !damage.is_empty() && log_damage {
+                let what = node.element_data().map(|el| {
+                    let attrs: Vec<String> = el
+                        .attrs
+                        .iter()
+                        .filter(|a| a.name.local.starts_with("data-") || &*a.name.local == "class" || &*a.name.local == "id")
+                        .take(2)
+                        .map(|a| format!("{}={:.40}", &*a.name.local, a.value))
+                        .collect();
+                    format!("<{} {}>", &*el.name.local, attrs.join(" "))
+                });
+                let mut depth = 0;
+                let mut at = node.parent;
+                while let Some(parent) = at {
+                    depth += 1;
+                    at = node.tree().get(parent).and_then(|p| p.parent);
+                }
+                damaged_log.push((depth, format!("{:?} {} {damage:?}", node.id, what.unwrap_or_else(|| "(text)".into()))));
             }
             any_damage |= !damage.is_empty();
             needs_layout |= !(damage - paint_only).is_empty();
@@ -157,6 +179,12 @@ impl BaseDocument {
             }
         }
         self.resolve_damaged = !skip_allowed || any_damage;
+        // The deepest restyled elements: where a restyle started (its
+        // ancestors are restyled with it).
+        damaged_log.sort_by(|a, b| b.0.cmp(&a.0));
+        for (depth, what) in damaged_log.iter().take(4) {
+            eprintln!("layers: restyled at depth {depth}: {what}");
+        }
         // FTS: a keyframe animation of `transform` restyles its node with no
         // damage stylo reports, so the skip below never resolved its
         // transform again and it held the first frame's (opacity, read at

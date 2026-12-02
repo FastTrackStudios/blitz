@@ -653,7 +653,11 @@ impl<Rend: WindowRenderer> View<Rend> {
         // Whether anything animates going in, for painting only the layers
         // (the redraw request below asks again, after painting).
         #[cfg(feature = "custom-widget")]
-        let animating_before = inner.is_animating();
+        // FTS: a layer moving doesn't make the page animate (it repaints
+        // itself over the page kept).
+        let animating_before = inner.page_is_animating();
+        // FTS: a scroll moved the page's content: paint the page.
+        self.paint_page |= inner.take_scrolled();
         let insets = self.safe_area_insets;
 
         if !is_blocked && is_visible {
@@ -673,6 +677,21 @@ impl<Rend: WindowRenderer> View<Rend> {
                     && !inner.composite.unsettled.get()
                     && !inner.composite.placed.borrow().is_empty()
                     && !inner.page_widgets_need_redraw();
+                // FTS: `FTS_LAYERS_LOG=1` says why a frame painted the page
+                // rather than reusing it (each condition), for whoever is
+                // finding what keeps a window from compositing.
+                if !layers_only && std::env::var_os("FTS_LAYERS_LOG").is_some() {
+                    eprintln!(
+                        "layers: page painted (supported {}, page changed {}, animating {}, restyled {}, unsettled {}, layers {}, page widgets redraw {})",
+                        anyrender::composite::supported(),
+                        self.paint_page,
+                        animating_before,
+                        inner.resolve_damaged(),
+                        inner.composite.unsettled.get(),
+                        inner.composite.placed.borrow().len(),
+                        inner.page_widgets_need_redraw()
+                    );
+                }
                 let reuse = layers_only
                     && blitz_paint::paint_composited_widgets(&mut inner, &mut self.renderer, scale);
                 let layers = if reuse { inner.composite.layers.borrow().clone() } else { Vec::new() };
@@ -925,6 +944,12 @@ impl<Rend: WindowRenderer> View<Rend> {
         // changes the layer.
         match &event {
             WindowEvent::RedrawRequested | WindowEvent::Moved(_) | WindowEvent::ActivationTokenDone { .. } => {}
+            // FTS: a wheel changes the page only through what it causes: a
+            // scroll (`take_scrolled`, painted then), or the document
+            // changing (a mutation, painted then). A wheel that only moves a
+            // layer's picture (a canvas scrolled by its own view) repaints
+            // that layer alone.
+            WindowEvent::MouseWheel { .. } => {}
             WindowEvent::PointerMoved { .. } => {
                 if self.buttons != MouseEventButtons::None {
                     #[cfg(feature = "custom-widget")]

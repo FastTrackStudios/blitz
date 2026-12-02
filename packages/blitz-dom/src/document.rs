@@ -380,6 +380,10 @@ pub struct BaseDocument {
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
     pub(crate) has_active_animations: bool,
+    /// FTS: a scroll offset changed since the shell last asked (a scroll
+    /// moves the page's content: the page must be painted, not only its
+    /// layers). See [`Self::take_scrolled`].
+    pub(crate) scrolled: bool,
     /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
     pub(crate) has_canvas: bool,
     /// Whether there are subdocuments that are animating (so we should re-render every frame)
@@ -566,6 +570,7 @@ impl BaseDocument {
             mousedown_node_id: None,
             press_owned: false,
             has_active_animations: false,
+            scrolled: false,
             subdoc_is_animating: false,
             has_canvas: false,
             sub_document_nodes: HashSet::new(),
@@ -2304,6 +2309,36 @@ impl BaseDocument {
         self.get_node_mut(node_id)
             .and_then(|node| node.element_data_mut())
             .and_then(|el| el.sub_doc_data_mut())
+    }
+
+    /// FTS: whether a scroll offset changed since this was last asked.
+    pub fn take_scrolled(&mut self) -> bool {
+        std::mem::take(&mut self.scrolled)
+    }
+
+    /// FTS: [`Self::is_animating`], leaving out the widgets drawn as
+    /// composited layers: one of those moving repaints only itself, so it
+    /// doesn't stop a frame from reusing the page.
+    pub fn page_is_animating(&self) -> bool {
+        #[cfg(feature = "custom-widget")]
+        let custom_widget_is_animating = {
+            let layers = self.composite.placed.borrow();
+            self.custom_widget_nodes.iter().filter(|id| !layers.contains_key(id)).any(|&node_id| {
+                self.nodes[node_id]
+                    .element_data()
+                    .and_then(|el| el.custom_widget_data())
+                    .is_some_and(|data| data.widget.requires_redraw() || data.widget.needs_redraw())
+            })
+        };
+        #[cfg(not(feature = "custom-widget"))]
+        let custom_widget_is_animating = false;
+
+        self.has_canvas
+            | self.has_active_animations
+            | self.subdoc_is_animating
+            | custom_widget_is_animating
+            | (self.scroll_animation != ScrollAnimationState::None)
+            | self.scrollbars_animating()
     }
 
     pub fn is_animating(&self) -> bool {
