@@ -213,7 +213,16 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 doc.set_mousedown_node_id(hover_node_id);
                 #[cfg(feature = "custom-widget")]
                 {
-                    doc.pointer_capture = hover_node_id.filter(|id| doc.custom_widget_nodes.contains(id));
+                    // FTS: a widget pressed holds the pointer; so does an
+                    // element marked `data-pointer-capture` (or one inside
+                    // it), as `setPointerCapture` would: its moves and its
+                    // release come to it wherever the pointer goes, over
+                    // other elements or outside the window.
+                    let capture = markup5ever::LocalName::from("data-pointer-capture");
+                    doc.pointer_capture = hover_node_id.filter(|id| doc.custom_widget_nodes.contains(id)).or_else(|| {
+                        let pressed = hover_node_id?;
+                        doc.node_chain(pressed).into_iter().find(|id| doc.get_node(*id).is_some_and(|node| node.attr(capture.clone()).is_some()))
+                    });
                 }
             }
             UiEvent::PointerUp(event) => {
@@ -258,9 +267,16 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         // FTS: a widget holding the pointer gets its moves and its release,
         // over it or not.
         #[cfg(feature = "custom-widget")]
+        // (Only while the pointer is outside it: over what's inside it, the
+        // node under the pointer as ever, so a button in it still gets its
+        // click.)
         let target = match event {
             UiEvent::PointerMove(_) | UiEvent::PointerUp(_) | UiEvent::PointerCancel(_) => {
-                self.doc.inner().pointer_capture.or(target)
+                let doc = self.doc.inner();
+                match doc.pointer_capture {
+                    Some(holder) if !target.is_some_and(|under| doc.node_chain(under).contains(&holder)) => Some(holder),
+                    _ => target,
+                }
             }
             _ => target,
         };
