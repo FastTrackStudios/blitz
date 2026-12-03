@@ -122,6 +122,9 @@ pub struct View<Rend: WindowRenderer> {
     pub keyboard_modifiers: Modifiers,
     pub buttons: MouseEventButtons,
     pub pointer_pos: PhysicalPosition<f64>,
+    /// FTS: whether the mouse pointer is over the window (moved in it since
+    /// it last left).
+    pointer_in: bool,
     /// The non-mouse pointers (touch/pen) that are currently pressed, in the
     /// order they were pressed.
     ///
@@ -282,6 +285,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             #[cfg(target_arch = "wasm32")]
             resize_timer_scheduled: false,
             pointer_pos: Default::default(),
+            pointer_in: false,
             pacing: Pacing::from_env(
                 winit_window
                     .current_monitor()
@@ -653,6 +657,9 @@ impl<Rend: WindowRenderer> View<Rend> {
             frame_span!("blitz.resolve");
             inner.resolve(animation_time);
         }
+        // FTS: the element under the pointer restyled (a cursor that follows
+        // a held key): the cursor it asks for now, if it differs.
+        inner.update_cursor();
 
         // Unregister resources (e.g. textures) from dropped custom widget nodes
         #[cfg(feature = "custom-widget")]
@@ -1040,7 +1047,27 @@ impl<Rend: WindowRenderer> View<Rend> {
             },
             WindowEvent::ModifiersChanged(new_state) => {
                 // Store new keyboard modifier (ctrl, shift, etc) state for later use
+                let changed = new_state.state() != self.keyboard_modifiers.state();
                 self.keyboard_modifiers = new_state;
+                // FTS: the pointer "moves" where it is, with the keys held now:
+                // what follows the keys under it (a tool, its cursor) changes
+                // the moment Ctrl goes down, as in any desktop app, whatever
+                // has the keyboard's focus.
+                if changed && self.pointer_in {
+                    let event = BlitzPointerEvent {
+                        id: BlitzPointerId::Mouse,
+                        is_primary: true,
+                        coords: self.pointer_coords(self.pointer_pos),
+                        button: Default::default(),
+                        buttons: self.buttons,
+                        mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
+                        details: PointerDetails::default(),
+                        element: Default::default(),
+                        active_pointers: Arc::clone(&self.active_events),
+                    };
+                    self.doc.handle_ui_event(UiEvent::PointerMove(event));
+                    self.request_redraw();
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key_code) = event.physical_key && event.state.is_pressed() {
@@ -1098,6 +1125,9 @@ impl<Rend: WindowRenderer> View<Rend> {
             }
             WindowEvent::PointerEntered { /*device_id*/.. } => {}
             WindowEvent::PointerLeft { position, primary, kind, .. } => {
+                if matches!(kind, winit::event::PointerKind::Mouse) {
+                    self.pointer_in = false;
+                }
                 let id = pointer_kind_to_blitz(&kind);
 
                 // A `PointerLeft` for a non-mouse pointer that is still pressed
@@ -1149,6 +1179,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             }
             WindowEvent::PointerMoved { position, source, primary, .. } => {
                 self.pointer_pos = position;
+                self.pointer_in = true;
                 let id = pointer_source_to_blitz(&source);
                 let event = BlitzPointerEvent {
                     id,

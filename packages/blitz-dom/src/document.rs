@@ -347,6 +347,10 @@ pub struct BaseDocument {
     pub(crate) hover_node_is_text: bool,
     /// The last known pointer position in client coordinates (viewport-relative, unscrolled).
     pub(crate) last_client_pointer_position: Option<taffy::Point<f32>>,
+    /// FTS: the cursor last sent to the shell: sent again only when the
+    /// one under the pointer differs (its element restyled with another,
+    /// a modifier held, without the pointer moving onto another element).
+    sent_cursor: std::cell::Cell<Option<Option<CursorIcon>>>,
     /// The node which is currently focussed (if any)
     pub(crate) focus_node_id: Option<NodeId>,
     /// The node which is currently active (if any)
@@ -565,6 +569,7 @@ impl BaseDocument {
             hover_hit_node_id: None,
             hover_node_is_text: false,
             last_client_pointer_position: None,
+            sent_cursor: std::cell::Cell::new(None),
             focus_node_id: None,
             active_node_id: None,
             mousedown_node_id: None,
@@ -2252,8 +2257,13 @@ impl BaseDocument {
     ///
     /// Hover updates don't send the cursor themselves: the cursor of a node hosting a
     /// sub-document is only known once the sub-document has handled the event.
-    pub(crate) fn update_cursor(&self) {
-        self.shell_provider.set_cursor(self.get_cursor());
+    pub fn update_cursor(&self) {
+        let cursor = self.get_cursor();
+        if self.sent_cursor.get() == Some(cursor) {
+            return;
+        }
+        self.sent_cursor.set(Some(cursor));
+        self.shell_provider.set_cursor(cursor);
     }
 
     pub fn get_hover_node_id(&self) -> Option<NodeId> {

@@ -373,8 +373,13 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
 
         // Update the cursor once the event (including any forwarding to a
         // sub-document) has been fully handled
+        // FTS: whenever it may have changed, not only when the hovered
+        // element did: the element under the pointer can ask for another
+        // cursor with the pointer still on it (a modifier held). Sent only
+        // when it differs from the last.
         let doc = self.doc.inner();
-        if !is_leave && doc.hover_state() != prev_hover {
+        let _ = prev_hover;
+        if !is_leave {
             doc.update_cursor();
         }
     }
