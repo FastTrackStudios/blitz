@@ -91,6 +91,13 @@ impl Compositing {
         if self.lifting.get() || self.layers.borrow().is_empty() {
             return false;
         }
+        // A widget that can be a layer itself goes over the layers below it
+        // as one (`place`): lifted, it was painted into the page, which then
+        // repainted whenever it moved (an arrangement's playhead and
+        // presence over its lanes, every frame).
+        if self.textures.contains_key(&node.id) && self.compose.contains(&node.id) && !self.blocked.borrow().contains(&node.id) {
+            return false;
+        }
         // A pixel's overlap at least: boxes that merely touch (fractional
         // edges) don't cover each other.
         let over = self.above.borrow().iter().any(|r| {

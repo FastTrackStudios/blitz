@@ -1177,6 +1177,28 @@ impl BaseDocument {
         })
     }
 
+    /// FTS: the widgets drawn into the page (not as layers) that want a
+    /// redraw, each by its element's `data-` attributes, and whether it's a
+    /// layer candidate the paint blocked: what keeps a frame from reusing
+    /// the page (`FTS_LAYERS_LOG`).
+    pub fn page_widgets_redrawing(&self) -> Vec<String> {
+        let layers = self.composite.placed.borrow();
+        let free = self.composite.widgets.borrow();
+        self.custom_widget_nodes
+            .iter()
+            .filter(|id| !layers.contains_key(id))
+            .filter_map(|&id| {
+                let el = self.nodes.get(id)?.element_data()?;
+                let data = el.custom_widget_data()?;
+                if !(data.widget.needs_redraw() || data.widget.requires_redraw()) {
+                    return None;
+                }
+                let attrs: Vec<String> = el.attrs.iter().filter(|a| a.name.local.starts_with("data-")).map(|a| a.name.local.to_string()).collect();
+                Some(format!("{id} [{}] free {} texture {}", attrs.join(" "), free.contains(&id), data.widget.composite_texture().is_some()))
+            })
+            .collect()
+    }
+
     pub fn has_changes(&self) -> bool {
         self.changed_nodes.is_empty()
     }

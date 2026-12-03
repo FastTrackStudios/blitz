@@ -695,14 +695,15 @@ impl<Rend: WindowRenderer> View<Rend> {
                 // finding what keeps a window from compositing.
                 if !layers_only && std::env::var_os("FTS_LAYERS_LOG").is_some() {
                     eprintln!(
-                        "layers: page painted (supported {}, page changed {}, animating {}, restyled {}, unsettled {}, layers {}, page widgets redraw {})",
+                        "layers: page painted (supported {}, page changed {}, animating {}, restyled {}, unsettled {}, layers {}, page widgets redraw {}) {:?}",
                         anyrender::composite::supported(),
                         self.paint_page,
                         animating_before,
                         inner.resolve_damaged(),
                         inner.composite.unsettled.get(),
                         inner.composite.placed.borrow().len(),
-                        inner.page_widgets_need_redraw()
+                        inner.page_widgets_need_redraw(),
+                        inner.page_widgets_redrawing()
                     );
                 }
                 let reuse = layers_only
