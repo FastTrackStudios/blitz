@@ -73,6 +73,16 @@ fn get_safe_area_insets(window: &dyn Window) -> PhysicalInsets<u32> {
     insets
 }
 
+/// FTS: a span round what follows to the end of the block, named for what
+/// a window's frame spends its time on (style and layout, paint, render, an
+/// event), so a watcher of the window's thread can say which ran long.
+macro_rules! frame_span {
+    ($name:literal) => {
+        #[cfg(feature = "tracing")]
+        let _frame_span = tracing::info_span!($name).entered();
+    };
+}
+
 pub struct WindowConfig<Rend: WindowRenderer> {
     doc: Box<dyn Document>,
     pub(crate) attributes: WindowAttributes,
@@ -639,7 +649,10 @@ impl<Rend: WindowRenderer> View<Rend> {
         let is_visible = self.is_visible;
 
         let mut inner = self.doc.inner_mut();
-        inner.resolve(animation_time);
+        {
+            frame_span!("blitz.resolve");
+            inner.resolve(animation_time);
+        }
 
         // Unregister resources (e.g. textures) from dropped custom widget nodes
         #[cfg(feature = "custom-widget")]
@@ -698,7 +711,9 @@ impl<Rend: WindowRenderer> View<Rend> {
                 anyrender::composite::begin(reuse, layers);
             }
             self.paint_page = false;
+            frame_span!("blitz.render");
             self.renderer.render(|scene| {
+                frame_span!("blitz.paint");
                 let at = std::time::Instant::now();
                 paint_scene(
                     scene,
@@ -932,6 +947,7 @@ impl<Rend: WindowRenderer> View<Rend> {
     }
 
     pub fn handle_winit_event(&mut self, event: WindowEvent) {
+        frame_span!("blitz.event");
         // Update accessibility focus and window size state in response to a Winit WindowEvent
         #[cfg(feature = "accessibility")]
         self.accessibility

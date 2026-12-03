@@ -96,7 +96,12 @@ impl BaseDocument {
         self.flush_pending_device_changes();
 
         // we need to resolve stylist first since it will need to drive our layout bits
-        self.resolve_stylist(current_time_for_animations);
+        {
+            // FTS: named for a watcher of the window's thread.
+            #[cfg(feature = "tracing")]
+            let _style = tracing::info_span!("blitz.style").entered();
+            self.resolve_stylist(current_time_for_animations);
+        }
         timer.record_time("style");
 
         // Non-incremental mode is "every node is damaged every frame": mark the
