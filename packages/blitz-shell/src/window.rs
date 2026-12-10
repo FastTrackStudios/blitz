@@ -180,6 +180,13 @@ pub struct View<Rend: WindowRenderer> {
     // See https://github.com/rust-windowing/winit/issues/3406
     #[cfg(target_os = "ios")]
     pub ios_request_redraw: std::cell::Cell<bool>,
+    /// FTS (iOS): the screen's clock frames are drawn at (see
+    /// `display_link`); made at the first frame wanted.
+    #[cfg(target_os = "ios")]
+    vsync: Option<crate::display_link::DisplayLink>,
+    /// FTS (iOS): a frame is wanted at the next tick.
+    #[cfg(target_os = "ios")]
+    frame_wanted: bool,
 }
 
 impl<Rend: WindowRenderer> Drop for View<Rend> {
@@ -307,6 +314,10 @@ impl<Rend: WindowRenderer> View<Rend> {
 
             #[cfg(target_os = "ios")]
             ios_request_redraw: std::cell::Cell::new(false),
+            #[cfg(target_os = "ios")]
+            vsync: None,
+            #[cfg(target_os = "ios")]
+            frame_wanted: false,
         }
     }
 
@@ -519,6 +530,11 @@ impl<Rend: WindowRenderer> View<Rend> {
     /// redraw at every vsync, each one painting the whole window. Input
     /// still redraws at once: it asks the window directly.
     fn request_paced_redraw(&mut self) {
+        // iOS: at the screen's next refresh.
+        #[cfg(target_os = "ios")]
+        if self.want_vsync_frame() {
+            return;
+        }
         let Some(min) = self.pacing.min_frame else {
             self.frame_now();
             return;
@@ -543,6 +559,12 @@ impl<Rend: WindowRenderer> View<Rend> {
     /// at the pace with the longer idle that keeps touches answered.
     #[cfg(target_os = "ios")]
     fn request_timed_redraw(&mut self, display: bool) {
+        // A document animation (a scroll coasting, a transition): at the
+        // screen's next refresh, however long this frame took; the run loop
+        // has its turn for touches between refreshes.
+        if display && self.want_vsync_frame() {
+            return;
+        }
         let (min, idle) = if display {
             (self.pacing.display_frame, IDLE_DISPLAY)
         } else {
@@ -600,6 +622,11 @@ impl<Rend: WindowRenderer> View<Rend> {
     /// poll makes are paced to `FTS_MAX_FPS` (see `View::poll`); without
     /// this the mutator's own request drew each of them at once.
     pub fn frame_now_unless_paced(&mut self) {
+        // iOS: a tick draws the frame wanted; any other request wants one.
+        #[cfg(target_os = "ios")]
+        if self.vsync_request() {
+            return;
+        }
         if self.pacing.pending.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
@@ -612,10 +639,60 @@ impl<Rend: WindowRenderer> View<Rend> {
         }
         #[cfg(target_os = "ios")]
         if self.renderer.is_active() {
+            if self.vsync_request() {
+                return;
+            }
             self.redraw();
             return;
         }
         self.request_redraw();
+    }
+
+    /// FTS (iOS): the display link, made the first time it's needed: each
+    /// tick sends this window a redraw request (`frame_now_unless_paced`).
+    #[cfg(target_os = "ios")]
+    fn vsync_link(&mut self) -> Option<&mut crate::display_link::DisplayLink> {
+        if self.vsync.is_none() && std::env::var_os("FTS_NO_VSYNC").is_none() {
+            let proxy = self.proxy.clone();
+            let doc_id = self.doc.id();
+            self.vsync = crate::display_link::DisplayLink::new(move || {
+                proxy.send_event(BlitzShellEvent::RequestRedraw { doc_id });
+            });
+        }
+        self.vsync.as_mut()
+    }
+
+    /// FTS (iOS): a frame wanted at the next refresh; false without a link.
+    #[cfg(target_os = "ios")]
+    fn want_vsync_frame(&mut self) -> bool {
+        let Some(link) = self.vsync_link() else { return false };
+        link.want();
+        self.frame_wanted = true;
+        true
+    }
+
+    /// FTS (iOS): a redraw request: at a tick, the frame wanted drawn (or
+    /// the link let idle); otherwise a frame wanted at the next tick. False
+    /// without a link (the old way then).
+    #[cfg(target_os = "ios")]
+    fn vsync_request(&mut self) -> bool {
+        if self.in_bench_step {
+            return true;
+        }
+        let wanted = self.frame_wanted;
+        let Some(link) = self.vsync_link() else { return false };
+        if !link.take_tick() {
+            return self.want_vsync_frame();
+        }
+        if !wanted {
+            link.idle();
+            return true;
+        }
+        self.frame_wanted = false;
+        if self.renderer.is_active() {
+            self.redraw();
+        }
+        true
     }
 
     pub fn request_redraw(&self) {
@@ -682,7 +759,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             self.in_bench_step = false;
         }
         let frame_started = std::time::Instant::now();
-        let mut bench_resolve = Duration::ZERO;
+        let bench_resolve: Duration;
         let mut bench_paint = Duration::ZERO;
         let mut bench_render = Duration::ZERO;
         crate::frame_stats::frame_began();

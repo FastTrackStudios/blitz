@@ -52,6 +52,12 @@ web-time = { workspace = true }
 web-sys = { workspace = true, features = ["HtmlCanvasElement", "Window"] }
 wasm-bindgen = { workspace = true }
 
+# FTS: the screen's clock (`display_link`): a CADisplayLink.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSRunLoop", "NSObject"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CADisplayLink", "CAFrameRateRange"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6.0" }
 

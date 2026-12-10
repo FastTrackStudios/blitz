@@ -723,10 +723,13 @@ impl BaseDocument {
     pub fn resolve_scroll_animation(&mut self) {
         match &mut self.scroll_animation {
             ScrollAnimationState::Fling(fling_state) => {
+                // FTS: to the microsecond. Whole milliseconds made a fling at
+                // 120 Hz step 8 then 9 ms of travel by turns: a judder.
                 let time_ms = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap()
-                    .as_millis() as u64 as f64;
+                    .as_secs_f64()
+                    * 1000.0;
 
                 let time_diff_ms = time_ms - fling_state.last_seen_time;
 
