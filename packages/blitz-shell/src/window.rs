@@ -148,6 +148,11 @@ pub struct View<Rend: WindowRenderer> {
     paint_page: bool,
     pub is_visible: bool,
     pub safe_area_insets: PhysicalInsets<u32>,
+    /// FTS: `FTS_BENCH`'s finger script, played a step a frame.
+    bench: Option<crate::bench::Bench>,
+    /// FTS: inside a frame, playing the bench's step: the frame under way
+    /// draws what it does (no frame drawn inside it).
+    in_bench_step: bool,
     /// Frames left to re-read the safe area after a resize: on iOS a
     /// rotation resizes the surface before UIKit updates the insets, so
     /// the insets read at the resize are the old orientation's (a phone on
@@ -175,6 +180,13 @@ pub struct View<Rend: WindowRenderer> {
     // See https://github.com/rust-windowing/winit/issues/3406
     #[cfg(target_os = "ios")]
     pub ios_request_redraw: std::cell::Cell<bool>,
+    /// FTS (iOS): the screen's clock frames are drawn at (see
+    /// `display_link`); made at the first frame wanted.
+    #[cfg(target_os = "ios")]
+    vsync: Option<crate::display_link::DisplayLink>,
+    /// FTS (iOS): a frame is wanted at the next tick.
+    #[cfg(target_os = "ios")]
+    frame_wanted: bool,
 }
 
 impl<Rend: WindowRenderer> Drop for View<Rend> {
@@ -278,6 +290,8 @@ impl<Rend: WindowRenderer> View<Rend> {
             active_events: Arc::new(AtomicRefCell::new(Vec::new())),
             safe_area_insets,
             inset_checks: 0,
+            bench: crate::bench::Bench::from_env(),
+            in_bench_step: false,
             #[cfg(target_arch = "wasm32")]
             pending_resize: None,
             #[cfg(target_arch = "wasm32")]
@@ -300,6 +314,10 @@ impl<Rend: WindowRenderer> View<Rend> {
 
             #[cfg(target_os = "ios")]
             ios_request_redraw: std::cell::Cell::new(false),
+            #[cfg(target_os = "ios")]
+            vsync: None,
+            #[cfg(target_os = "ios")]
+            frame_wanted: false,
         }
     }
 
@@ -444,6 +462,9 @@ impl<Rend: WindowRenderer> View<Rend> {
         let started = Instant::now();
         crate::frame_stats::frame_began();
         let polled = self.poll_inner();
+        if let Some(bench) = self.bench.as_mut() {
+            bench.poll += started.elapsed();
+        }
         crate::frame_stats::frame_ended();
         crate::frame_stats::update_took(started.elapsed().as_micros() as u64);
         polled
@@ -509,6 +530,11 @@ impl<Rend: WindowRenderer> View<Rend> {
     /// redraw at every vsync, each one painting the whole window. Input
     /// still redraws at once: it asks the window directly.
     fn request_paced_redraw(&mut self) {
+        // iOS: at the screen's next refresh.
+        #[cfg(target_os = "ios")]
+        if self.want_vsync_frame() {
+            return;
+        }
         let Some(min) = self.pacing.min_frame else {
             self.frame_now();
             return;
@@ -533,6 +559,12 @@ impl<Rend: WindowRenderer> View<Rend> {
     /// at the pace with the longer idle that keeps touches answered.
     #[cfg(target_os = "ios")]
     fn request_timed_redraw(&mut self, display: bool) {
+        // A document animation (a scroll coasting, a transition): at the
+        // screen's next refresh, however long this frame took; the run loop
+        // has its turn for touches between refreshes.
+        if display && self.want_vsync_frame() {
+            return;
+        }
         let (min, idle) = if display {
             (self.pacing.display_frame, IDLE_DISPLAY)
         } else {
@@ -590,6 +622,11 @@ impl<Rend: WindowRenderer> View<Rend> {
     /// poll makes are paced to `FTS_MAX_FPS` (see `View::poll`); without
     /// this the mutator's own request drew each of them at once.
     pub fn frame_now_unless_paced(&mut self) {
+        // iOS: a tick draws the frame wanted; any other request wants one.
+        #[cfg(target_os = "ios")]
+        if self.vsync_request() {
+            return;
+        }
         if self.pacing.pending.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
@@ -597,12 +634,65 @@ impl<Rend: WindowRenderer> View<Rend> {
     }
 
     pub fn frame_now(&mut self) {
+        if self.in_bench_step {
+            return;
+        }
         #[cfg(target_os = "ios")]
         if self.renderer.is_active() {
+            if self.vsync_request() {
+                return;
+            }
             self.redraw();
             return;
         }
         self.request_redraw();
+    }
+
+    /// FTS (iOS): the display link, made the first time it's needed: each
+    /// tick sends this window a redraw request (`frame_now_unless_paced`).
+    #[cfg(target_os = "ios")]
+    fn vsync_link(&mut self) -> Option<&mut crate::display_link::DisplayLink> {
+        if self.vsync.is_none() && std::env::var_os("FTS_NO_VSYNC").is_none() {
+            let proxy = self.proxy.clone();
+            let doc_id = self.doc.id();
+            self.vsync = crate::display_link::DisplayLink::new(move || {
+                proxy.send_event(BlitzShellEvent::RequestRedraw { doc_id });
+            });
+        }
+        self.vsync.as_mut()
+    }
+
+    /// FTS (iOS): a frame wanted at the next refresh; false without a link.
+    #[cfg(target_os = "ios")]
+    fn want_vsync_frame(&mut self) -> bool {
+        let Some(link) = self.vsync_link() else { return false };
+        link.want();
+        self.frame_wanted = true;
+        true
+    }
+
+    /// FTS (iOS): a redraw request: at a tick, the frame wanted drawn (or
+    /// the link let idle); otherwise a frame wanted at the next tick. False
+    /// without a link (the old way then).
+    #[cfg(target_os = "ios")]
+    fn vsync_request(&mut self) -> bool {
+        if self.in_bench_step {
+            return true;
+        }
+        let wanted = self.frame_wanted;
+        let Some(link) = self.vsync_link() else { return false };
+        if !link.take_tick() {
+            return self.want_vsync_frame();
+        }
+        if !wanted {
+            link.idle();
+            return true;
+        }
+        self.frame_wanted = false;
+        if self.renderer.is_active() {
+            self.redraw();
+        }
+        true
     }
 
     pub fn request_redraw(&self) {
@@ -647,7 +737,31 @@ impl<Rend: WindowRenderer> View<Rend> {
         // that rotated kept the insets it launched with — portrait's notch
         // and home-indicator bands over a landscape page.
         self.recheck_safe_area();
+        // FTS: `FTS_BENCH`'s finger, this frame's step of it.
+        if let Some(mut bench) = self.bench.take() {
+            let scale = self.window.scale_factor();
+            self.in_bench_step = true;
+            let events = {
+                let inner = self.doc.inner();
+                let top = f64::from(self.safe_area_insets.top) / scale;
+                bench.step(scale, |selector| {
+                    let id = inner.query_selector(selector).ok()??;
+                    let r = inner.get_client_bounding_rect(id)?;
+                    Some((r.x + r.width / 2.0, r.y + r.height / 2.0 + top))
+                })
+            };
+            for event in events {
+                self.handle_winit_event(event);
+            }
+            // Its document updates (a tap's), as a frame would see them.
+            self.bench = Some(bench);
+            let _ = self.poll();
+            self.in_bench_step = false;
+        }
         let frame_started = std::time::Instant::now();
+        let bench_resolve: Duration;
+        let mut bench_paint = Duration::ZERO;
+        let mut bench_render = Duration::ZERO;
         crate::frame_stats::frame_began();
         self.pacing.last_frame = frame_started;
         self.pacing
@@ -661,7 +775,9 @@ impl<Rend: WindowRenderer> View<Rend> {
         let mut inner = self.doc.inner_mut();
         {
             frame_span!("blitz.resolve");
+            let at = Instant::now();
             inner.resolve(animation_time);
+            bench_resolve = at.elapsed();
         }
         // FTS: the element under the pointer restyled (a cursor that follows
         // a held key): the cursor it asks for now, if it differs.
@@ -741,6 +857,8 @@ impl<Rend: WindowRenderer> View<Rend> {
                 encoded = at.elapsed();
             });
             let whole = started.elapsed();
+            bench_paint = encoded;
+            bench_render = whole.saturating_sub(encoded);
             // Recorded, not printed: a println on the render path costs
             // more than the frames it is measuring, and only says
             // anything to whoever is watching the terminal. The
@@ -774,6 +892,24 @@ impl<Rend: WindowRenderer> View<Rend> {
         let (layers_only, layers) = (false, 0);
         self.pacing.last_cost = frame_started.elapsed();
         crate::frame_stats::frame_ended();
+        if let Some(bench) = self.bench.as_mut() {
+            let interval = bench.interval(frame_started);
+            let record = crate::bench::FrameRecord {
+                phase: bench.phase().to_owned(),
+                total: self.pacing.last_cost,
+                resolve: bench_resolve,
+                paint: bench_paint,
+                render: bench_render,
+                poll: std::mem::take(&mut bench.poll),
+                interval,
+                page_painted: !layers_only,
+            };
+            bench.records.push(record);
+            if bench.quit {
+                bench.finish();
+                std::process::exit(0);
+            }
+        }
         self.pacing.log_frame(self.pacing.last_cost, layers_only, layers);
 
         // FTS: `FTS_FORCE_REDRAW=1` keeps asking for the next frame
@@ -793,7 +929,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             self.request_paced_redraw();
         }
 
-        let forced = std::env::var_os("FTS_FORCE_REDRAW").is_some();
+        let forced = std::env::var_os("FTS_FORCE_REDRAW").is_some() || self.bench.is_some();
         if !is_blocked && is_visible && (is_animating || forced) {
             crate::frame_stats::asked_again(crate::frame_stats::Why::Animating);
             // iOS: from inside a frame the next one comes back through the

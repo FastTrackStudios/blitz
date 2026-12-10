@@ -530,9 +530,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // overlay above it, so the layer can be drawn under it.
         #[cfg(feature = "custom-widget")]
         if let Some(compositing) = self.compositing {
-            let bbox = screen_bbox.intersect(clip_rect);
+            // Layers and overlays are placed in the window's coordinates
+            // (the safe area's offset in); the clip and bbox here are the
+            // screen's (offset out): put it back.
+            let offset = Vec2::new(self.initial_x, self.initial_y);
+            let bbox = screen_bbox.intersect(clip_rect) + offset;
             if compositing.lifts(node, &styles, bbox) {
-                compositing.lift(node, clip_rect, bbox, |overlay| {
+                compositing.lift(node, clip_rect + offset, bbox, |overlay| {
                     self.render_element(overlay, node_id, parent_style_transform, clip_rect);
                 });
                 return;
@@ -1427,6 +1431,9 @@ impl ElementCx<'_, '_> {
                     f64::from((f64::from(size.width) * self.scale) as u32),
                     f64::from((f64::from(size.height) * self.scale) as u32),
                 );
+                // `clip` is the screen's (the safe area's offset out); the
+                // layer's rect, from `transform`, the window's.
+                let clip = clip + Vec2::new(self.initial_x, self.initial_y);
                 if compositing.place(self.node, transform, size, clip) {
                     return;
                 }
