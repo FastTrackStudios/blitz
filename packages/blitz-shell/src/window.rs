@@ -503,7 +503,8 @@ impl<Rend: WindowRenderer> View<Rend> {
     }
 
     /// A redraw for a document update, paced to `FTS_MAX_FPS` (unpaced
-    /// unless set, 30 on iOS; 0 = unpaced). Clocks that each update the document at their own
+    /// unless set; on iOS the screen's own rate, 120 on ProMotion; 0 =
+    /// unpaced). Clocks that each update the document at their own
     /// rate (meters, visualisers, lamps) would otherwise interleave into a
     /// redraw at every vsync, each one painting the whole window. Input
     /// still redraws at once: it asks the window directly.
@@ -512,7 +513,12 @@ impl<Rend: WindowRenderer> View<Rend> {
             self.frame_now();
             return;
         };
-        let wait = self.pacing.wait_for_next(min, Duration::ZERO, IDLE_CLOCK);
+        // iOS: the short idle of a document animation, not a clock's 8 ms.
+        // A page update (a fader dragged, a tab opened) is input's answer;
+        // 8 ms after every frame held it to `1 / (cost + 8 ms)`, under
+        // 120 Hz however cheap the frame. The idle still grows with the
+        // frame (half its cost), so slow frames leave touches their turn.
+        let wait = self.pacing.wait_for_next(min, Duration::ZERO, IDLE_PAGE);
         if wait.is_zero() {
             self.frame_now();
             return;
@@ -1321,9 +1327,13 @@ impl<Rend: WindowRenderer> View<Rend> {
 /// FTS (iOS): the least idle after a frame before the next — the run loop's
 /// turn for touches. A clock's frames (faces, meters) leave more; a document
 /// animation at the screen's rate (120 Hz: 8.3 ms a frame) cannot afford it.
-const IDLE_CLOCK: Duration = Duration::from_millis(8);
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+const IDLE_CLOCK: Duration = Duration::from_millis(8);
 const IDLE_DISPLAY: Duration = Duration::from_millis(2);
+/// FTS (iOS): the least idle after a page-update frame: a document
+/// animation's, so a frame costing up to ~5.5 ms (idle = half of it) keeps
+/// pace with a 120 Hz screen. See `request_paced_redraw`.
+const IDLE_PAGE: Duration = IDLE_DISPLAY;
 
 /// FTS: when the window last drew, and the one deferred redraw queued for
 /// a document update that came too soon after it.
@@ -1358,40 +1368,42 @@ impl Pacing {
     /// How long to wait before the next frame: the pace (`min` from the last
     /// frame's start), and — on iOS, where frames are drawn on the main
     /// thread inside event handling — an idle stretch after the last frame
-    /// ended, half its cost and at least 8 ms. A frame slower than the pace
+    /// ended, half its cost and at least `idle_floor`. A frame slower than the pace
     /// otherwise drew the next straight after it, and touches (the rail, a
     /// tab) waited for the frames to stop: the screen looked frozen while a
     /// meter moved. `floor`: the least wait in any case.
     fn wait_for_next(&self, min: Duration, floor: Duration, idle_floor: Duration) -> Duration {
-        let since = self.last_frame.elapsed();
-        let pace = min.saturating_sub(since);
-        #[cfg(not(target_os = "ios"))]
-        let _ = idle_floor;
-        #[cfg(target_os = "ios")]
-        let pace = {
-            let idle = (self.last_cost / 2).max(idle_floor);
-            let since_end = since.saturating_sub(self.last_cost);
-            pace.max(idle.saturating_sub(since_end))
-        };
-        pace.max(floor)
+        wait_after(
+            self.last_frame.elapsed(),
+            self.last_cost,
+            min,
+            floor,
+            cfg!(target_os = "ios").then_some(idle_floor),
+        )
     }
 
     fn from_env(display_hz: Option<u32>) -> Self {
         // FTS: unpaced unless `FTS_MAX_FPS` says (0 = unpaced): a document
         // update asks the window for a frame, and the window draws it at the
         // display's next refresh. A 30 fps default held every window to 30
-        // however cheap its frames were. iOS keeps its pace: its frames are
+        // however cheap its frames were. iOS keeps a pace: its frames are
         // drawn on the main thread inside event handling (see
         // `wait_for_next`).
-        let fps = std::env::var("FTS_MAX_FPS")
-            .ok()
-            .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(if cfg!(target_os = "ios") { 30 } else { 0 });
+        // iOS paces to the screen's own rate (120 on ProMotion, read from
+        // the monitor's video mode, i.e. `maximumFramesPerSecond`): its old
+        // 30 held a drag to 30 fps on a 120 Hz phone, and apps set
+        // `FTS_MAX_FPS=120` to undo it. An explicit `FTS_MAX_FPS` still wins.
+        let display_hz = display_rate(display_hz);
+        let fps = max_fps(
+            std::env::var("FTS_MAX_FPS").ok().as_deref(),
+            display_hz,
+            cfg!(target_os = "ios"),
+        );
         // No threads to pace with in a browser; it paces itself.
         let fps = if cfg!(target_arch = "wasm32") { 0 } else { fps };
         Self {
             min_frame: (fps > 0).then(|| Duration::from_secs_f64(1.0 / f64::from(fps))),
-            display_frame: Duration::from_secs_f64(1.0 / f64::from(display_hz.filter(|hz| *hz >= 30).unwrap_or(60))),
+            display_frame: Duration::from_secs_f64(1.0 / f64::from(display_hz)),
             last_frame: Instant::now(),
             last_cost: Duration::ZERO,
             pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1443,5 +1455,95 @@ impl Pacing {
             busy: Duration::ZERO,
             worst: Duration::ZERO,
         };
+    }
+}
+
+/// FTS: the screen's refresh rate in Hz, 60 when it's unknown or implausible.
+fn display_rate(reported_hz: Option<u32>) -> u32 {
+    reported_hz.filter(|hz| *hz >= 30).unwrap_or(60)
+}
+
+/// FTS: the pace for document updates (0 = unpaced): `FTS_MAX_FPS` when it
+/// parses; else the screen's rate on iOS, unpaced elsewhere.
+fn max_fps(env: Option<&str>, display_hz: u32, ios: bool) -> u32 {
+    env.and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(if ios { display_hz } else { 0 })
+}
+
+/// FTS: the wait before the next frame, `since` the last one started and
+/// `cost` what it took: the pace (`min` from its start), with `idle` (iOS
+/// only) an idle stretch after it ended of half its cost and at least `idle`,
+/// and never under `floor`.
+fn wait_after(
+    since: Duration,
+    cost: Duration,
+    min: Duration,
+    floor: Duration,
+    idle: Option<Duration>,
+) -> Duration {
+    let mut wait = min.saturating_sub(since);
+    if let Some(idle_floor) = idle {
+        let idle = (cost / 2).max(idle_floor);
+        let since_end = since.saturating_sub(cost);
+        wait = wait.max(idle.saturating_sub(since_end));
+    }
+    wait.max(floor)
+}
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::*;
+
+    const HZ120: Duration = Duration::from_nanos(8_333_333);
+
+    #[test]
+    fn ios_defaults_to_the_screen_rate() {
+        assert_eq!(max_fps(None, display_rate(Some(120)), true), 120);
+        assert_eq!(max_fps(None, display_rate(Some(60)), true), 60);
+        assert_eq!(max_fps(None, display_rate(None), true), 60);
+    }
+
+    #[test]
+    fn an_explicit_override_wins() {
+        assert_eq!(max_fps(Some("120"), 60, true), 120);
+        assert_eq!(max_fps(Some("30"), 120, true), 30);
+        assert_eq!(max_fps(Some("0"), 120, true), 0);
+        assert_eq!(max_fps(Some("nonsense"), 120, true), 120);
+    }
+
+    #[test]
+    fn desktop_stays_unpaced_by_default() {
+        assert_eq!(max_fps(None, 144, false), 0);
+        assert_eq!(max_fps(Some("60"), 144, false), 60);
+    }
+
+    /// The frame after a cheap one is due by the next 120 Hz refresh with
+    /// the page idle; the old 8 ms idle pushed it past it.
+    #[test]
+    fn a_cheap_page_frame_keeps_120_hz() {
+        let cost = Duration::from_millis(4);
+        let at = |idle| HZ120 + wait_after(HZ120, cost, HZ120, Duration::ZERO, Some(idle));
+        assert!(at(IDLE_PAGE) <= HZ120 + Duration::from_micros(1));
+        assert!(at(IDLE_CLOCK) > HZ120 + Duration::from_millis(3));
+        // Asked for right after the frame: due at the refresh, not later.
+        let wait = wait_after(cost, cost, HZ120, Duration::ZERO, Some(IDLE_PAGE));
+        assert!(cost + wait <= HZ120);
+    }
+
+    /// A slow frame still leaves the main thread idle for half its cost.
+    #[test]
+    fn a_slow_frame_leaves_touches_a_turn() {
+        let cost = Duration::from_millis(20);
+        let wait = wait_after(cost, cost, HZ120, Duration::ZERO, Some(IDLE_PAGE));
+        assert_eq!(wait, Duration::from_millis(10));
+    }
+
+    #[test]
+    fn without_idle_only_the_pace_counts() {
+        let cost = Duration::from_millis(20);
+        assert_eq!(
+            wait_after(cost, cost, HZ120, Duration::ZERO, None),
+            Duration::ZERO
+        );
     }
 }
