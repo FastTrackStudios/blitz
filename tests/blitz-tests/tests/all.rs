@@ -17,6 +17,7 @@ mod button_alignment;
 mod checked_attribute;
 mod clipboard;
 mod comment_layout;
+mod composite_safe_area;
 mod custom_widget_layout;
 mod detached_attribute;
 mod detached_damage;
