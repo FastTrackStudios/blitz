@@ -7,6 +7,8 @@
 //! - `move DX DY N`: the finger moved by DX, DY each frame, N frames
 //! - `up`: the finger lifted (a pan let go flings)
 //! - `tap X Y`: down and up at once
+//! - `tapsel SELECTOR`: a tap in the middle of the first element it matches
+//! - `downsel SELECTOR`: a finger pressed in the middle of it
 //! - `mark NAME`: the frames from here are NAME's
 //! - `quit`: the summary written, the process ended
 //!
@@ -28,6 +30,8 @@ enum Step {
     Move(f64, f64, u32),
     Up,
     Tap(f64, f64),
+    TapSel(String),
+    DownSel(String),
     Mark(String),
     Quit,
 }
@@ -45,6 +49,8 @@ fn parse(script: &str) -> Vec<Step> {
                 "move" => Step::Move(num(), num(), num() as u32),
                 "up" => Step::Up,
                 "tap" => Step::Tap(num(), num()),
+                "tapsel" => Step::TapSel(step.trim().trim_start_matches("tapsel").trim().to_owned()),
+                "downsel" => Step::DownSel(step.trim().trim_start_matches("downsel").trim().to_owned()),
                 "mark" => Step::Mark(step.trim().trim_start_matches("mark").trim().to_owned()),
                 "quit" => Step::Quit,
                 _ => return None,
@@ -112,7 +118,8 @@ impl Bench {
     }
 
     /// What the finger does this frame, as the window's own events.
-    pub fn step(&mut self, scale: f64) -> Vec<WindowEvent> {
+    /// `find`: the middle of the first element a selector matches, logical px.
+    pub fn step(&mut self, scale: f64, find: impl Fn(&str) -> Option<(f64, f64)>) -> Vec<WindowEvent> {
         let mut out = Vec::new();
         while let Some(step) = self.steps.get(self.at).cloned() {
             match step {
@@ -161,6 +168,20 @@ impl Bench {
                     out.push(button(self.finger, ElementState::Pressed));
                     out.push(button(self.finger, ElementState::Released));
                     self.at += 1;
+                    return out;
+                }
+                Step::TapSel(selector) | Step::DownSel(selector) => {
+                    let tap = matches!(self.steps[self.at], Step::TapSel(_));
+                    self.at += 1;
+                    let Some((x, y)) = find(&selector) else {
+                        eprintln!("bench: nothing matches {selector}");
+                        continue;
+                    };
+                    self.finger = PhysicalPosition::new(x * scale, y * scale);
+                    out.push(button(self.finger, ElementState::Pressed));
+                    if tap {
+                        out.push(button(self.finger, ElementState::Released));
+                    }
                     return out;
                 }
                 Step::Mark(name) => {

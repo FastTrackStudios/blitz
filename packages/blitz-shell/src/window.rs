@@ -664,7 +664,16 @@ impl<Rend: WindowRenderer> View<Rend> {
         if let Some(mut bench) = self.bench.take() {
             let scale = self.window.scale_factor();
             self.in_bench_step = true;
-            for event in bench.step(scale) {
+            let events = {
+                let inner = self.doc.inner();
+                let top = f64::from(self.safe_area_insets.top) / scale;
+                bench.step(scale, |selector| {
+                    let id = inner.query_selector(selector).ok()??;
+                    let r = inner.get_client_bounding_rect(id)?;
+                    Some((r.x + r.width / 2.0, r.y + r.height / 2.0 + top))
+                })
+            };
+            for event in events {
                 self.handle_winit_event(event);
             }
             // Its document updates (a tap's), as a frame would see them.
