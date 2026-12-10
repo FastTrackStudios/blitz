@@ -148,6 +148,11 @@ pub struct View<Rend: WindowRenderer> {
     paint_page: bool,
     pub is_visible: bool,
     pub safe_area_insets: PhysicalInsets<u32>,
+    /// FTS: `FTS_BENCH`'s finger script, played a step a frame.
+    bench: Option<crate::bench::Bench>,
+    /// FTS: inside a frame, playing the bench's step: the frame under way
+    /// draws what it does (no frame drawn inside it).
+    in_bench_step: bool,
     /// Frames left to re-read the safe area after a resize: on iOS a
     /// rotation resizes the surface before UIKit updates the insets, so
     /// the insets read at the resize are the old orientation's (a phone on
@@ -278,6 +283,8 @@ impl<Rend: WindowRenderer> View<Rend> {
             active_events: Arc::new(AtomicRefCell::new(Vec::new())),
             safe_area_insets,
             inset_checks: 0,
+            bench: crate::bench::Bench::from_env(),
+            in_bench_step: false,
             #[cfg(target_arch = "wasm32")]
             pending_resize: None,
             #[cfg(target_arch = "wasm32")]
@@ -444,6 +451,9 @@ impl<Rend: WindowRenderer> View<Rend> {
         let started = Instant::now();
         crate::frame_stats::frame_began();
         let polled = self.poll_inner();
+        if let Some(bench) = self.bench.as_mut() {
+            bench.poll += started.elapsed();
+        }
         crate::frame_stats::frame_ended();
         crate::frame_stats::update_took(started.elapsed().as_micros() as u64);
         polled
@@ -597,6 +607,9 @@ impl<Rend: WindowRenderer> View<Rend> {
     }
 
     pub fn frame_now(&mut self) {
+        if self.in_bench_step {
+            return;
+        }
         #[cfg(target_os = "ios")]
         if self.renderer.is_active() {
             self.redraw();
@@ -647,7 +660,22 @@ impl<Rend: WindowRenderer> View<Rend> {
         // that rotated kept the insets it launched with — portrait's notch
         // and home-indicator bands over a landscape page.
         self.recheck_safe_area();
+        // FTS: `FTS_BENCH`'s finger, this frame's step of it.
+        if let Some(mut bench) = self.bench.take() {
+            let scale = self.window.scale_factor();
+            self.in_bench_step = true;
+            for event in bench.step(scale) {
+                self.handle_winit_event(event);
+            }
+            // Its document updates (a tap's), as a frame would see them.
+            self.bench = Some(bench);
+            let _ = self.poll();
+            self.in_bench_step = false;
+        }
         let frame_started = std::time::Instant::now();
+        let mut bench_resolve = Duration::ZERO;
+        let mut bench_paint = Duration::ZERO;
+        let mut bench_render = Duration::ZERO;
         crate::frame_stats::frame_began();
         self.pacing.last_frame = frame_started;
         self.pacing
@@ -661,7 +689,9 @@ impl<Rend: WindowRenderer> View<Rend> {
         let mut inner = self.doc.inner_mut();
         {
             frame_span!("blitz.resolve");
+            let at = Instant::now();
             inner.resolve(animation_time);
+            bench_resolve = at.elapsed();
         }
         // FTS: the element under the pointer restyled (a cursor that follows
         // a held key): the cursor it asks for now, if it differs.
@@ -741,6 +771,8 @@ impl<Rend: WindowRenderer> View<Rend> {
                 encoded = at.elapsed();
             });
             let whole = started.elapsed();
+            bench_paint = encoded;
+            bench_render = whole.saturating_sub(encoded);
             // Recorded, not printed: a println on the render path costs
             // more than the frames it is measuring, and only says
             // anything to whoever is watching the terminal. The
@@ -774,6 +806,24 @@ impl<Rend: WindowRenderer> View<Rend> {
         let (layers_only, layers) = (false, 0);
         self.pacing.last_cost = frame_started.elapsed();
         crate::frame_stats::frame_ended();
+        if let Some(bench) = self.bench.as_mut() {
+            let interval = bench.interval(frame_started);
+            let record = crate::bench::FrameRecord {
+                phase: bench.phase().to_owned(),
+                total: self.pacing.last_cost,
+                resolve: bench_resolve,
+                paint: bench_paint,
+                render: bench_render,
+                poll: std::mem::take(&mut bench.poll),
+                interval,
+                page_painted: !layers_only,
+            };
+            bench.records.push(record);
+            if bench.quit {
+                bench.finish();
+                std::process::exit(0);
+            }
+        }
         self.pacing.log_frame(self.pacing.last_cost, layers_only, layers);
 
         // FTS: `FTS_FORCE_REDRAW=1` keeps asking for the next frame
@@ -793,7 +843,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             self.request_paced_redraw();
         }
 
-        let forced = std::env::var_os("FTS_FORCE_REDRAW").is_some();
+        let forced = std::env::var_os("FTS_FORCE_REDRAW").is_some() || self.bench.is_some();
         if !is_blocked && is_visible && (is_animating || forced) {
             crate::frame_stats::asked_again(crate::frame_stats::Why::Animating);
             // iOS: from inside a frame the next one comes back through the

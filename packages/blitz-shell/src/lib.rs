@@ -9,6 +9,7 @@
 //!  - `tracing`: Enables tracing support.
 
 mod application;
+mod bench;
 mod convert_events;
 mod event;
 mod net;
