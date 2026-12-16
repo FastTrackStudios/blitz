@@ -1903,6 +1903,21 @@ impl BaseDocument {
         }
     }
 
+    /// FTS: whether the press holding the pointer asked for it locked: the
+    /// element holding it, or one it's inside, is marked
+    /// `data-pointer-lock` (a value dragged on past the screen's edge, as
+    /// `requestPointerLock` would: the shell hides the cursor and hands on
+    /// how far it moves).
+    pub fn pointer_lock_wanted(&self) -> bool {
+        #[cfg(feature = "custom-widget")]
+        {
+            let lock = LocalName::from("data-pointer-lock");
+            self.pointer_capture.is_some_and(|held| self.node_chain(held).into_iter().any(|id| self.get_node(id).is_some_and(|node| node.attr(lock.clone()).is_some())))
+        }
+        #[cfg(not(feature = "custom-widget"))]
+        false
+    }
+
     pub fn set_mousedown_node_id(&mut self, node_id: Option<NodeId>) {
         self.mousedown_node_id = node_id.and_then(|id| self.nearest_non_anonymous_ancestor(id));
     }

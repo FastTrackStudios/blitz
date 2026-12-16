@@ -122,6 +122,10 @@ pub struct View<Rend: WindowRenderer> {
     pub keyboard_modifiers: Modifiers,
     pub buttons: MouseEventButtons,
     pub pointer_pos: PhysicalPosition<f64>,
+    /// FTS: a drag holding the pointer locked (`data-pointer-lock`): where it
+    /// was pressed (the cursor, hidden, is put back there after each move)
+    /// and where it would be by now (what the page is told).
+    pointer_lock: Option<(PhysicalPosition<f64>, PhysicalPosition<f64>)>,
     /// FTS: whether the mouse pointer is over the window (moved in it since
     /// it last left).
     pointer_in: bool,
@@ -299,6 +303,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             #[cfg(target_arch = "wasm32")]
             resize_timer_scheduled: false,
             pointer_pos: Default::default(),
+            pointer_lock: None,
             pointer_in: false,
             pacing: Pacing::from_env(
                 winit_window
@@ -1320,6 +1325,24 @@ impl<Rend: WindowRenderer> View<Rend> {
                 self.request_redraw();
             }
             WindowEvent::PointerMoved { position, source, primary, .. } => {
+                // FTS: locked, the cursor stays where it was pressed (put back
+                // after each move) and the page hears how far it would have
+                // gone: a drag never stops at the screen's edge.
+                let position = match self.pointer_lock {
+                    Some((anchor, at)) if matches!(source, winit::event::PointerSource::Mouse) => {
+                        let (dx, dy) = (position.x - anchor.x, position.y - anchor.y);
+                        if dx.abs() < 0.5 && dy.abs() < 0.5 {
+                            // The put-back's own move.
+                            return;
+                        }
+                        let at = PhysicalPosition::new(at.x + dx, at.y + dy);
+                        self.pointer_lock = Some((anchor, at));
+                        let _ = self.window.set_cursor_position(anchor.into());
+                        self.window.set_cursor_visible(false);
+                        at
+                    }
+                    _ => position,
+                };
                 self.pointer_pos = position;
                 self.pointer_in = true;
                 let id = pointer_source_to_blitz(&source);
@@ -1342,6 +1365,11 @@ impl<Rend: WindowRenderer> View<Rend> {
             }
             WindowEvent::PointerButton { button, state, primary, position, .. } => {
                 let id = button_source_to_blitz(&button);
+                // FTS: a locked drag lets go where it had got to.
+                let position = match self.pointer_lock {
+                    Some((_, at)) if state == ElementState::Released => at,
+                    _ => position,
+                };
                 let coords = self.pointer_coords(position);
                 self.pointer_pos = position;
                 let button = match &button {
@@ -1417,12 +1445,26 @@ impl<Rend: WindowRenderer> View<Rend> {
 
                 let event = pointer_event;
 
+                let pressed = state == ElementState::Pressed;
                 let event = match state {
                     ElementState::Pressed => UiEvent::PointerDown(event),
                     ElementState::Released => UiEvent::PointerUp(event),
                 };
 
                 self.doc.handle_ui_event(event);
+                // FTS: a press that asked for the pointer locked hides the
+                // cursor and keeps it where it was pressed; letting go shows
+                // it there again.
+                if id == BlitzPointerId::Mouse {
+                    if pressed && self.pointer_lock.is_none() && self.doc.inner().pointer_lock_wanted() {
+                        self.pointer_lock = Some((position, position));
+                        self.window.set_cursor_visible(false);
+                    } else if !pressed && let Some((anchor, _)) = self.pointer_lock.take() {
+                        self.pointer_pos = anchor;
+                        let _ = self.window.set_cursor_position(anchor.into());
+                        self.window.set_cursor_visible(true);
+                    }
+                }
                 self.request_redraw();
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1448,7 +1490,24 @@ impl<Rend: WindowRenderer> View<Rend> {
             }
             WindowEvent::Focused(_) => {}
             WindowEvent::TouchpadPressure { .. } => {}
-            WindowEvent::PinchGesture { .. } => {},
+            // FTS: a trackpad's pinch, handed on as a browser does: a wheel
+            // turn with Ctrl held, up to zoom in (Chrome and Safari on
+            // macOS), so a page's Ctrl+wheel zoom answers it as it does in
+            // a browser. `delta` is the magnification's change since the
+            // last (positive: fingers apart). In winit's sense, as the
+            // wheel's pixels above are: content moved down is a turn up.
+            WindowEvent::PinchGesture { delta, .. } => {
+                let mut mods = winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state());
+                mods.insert(keyboard_types::Modifiers::CONTROL);
+                let event = BlitzWheelEvent {
+                    delta: BlitzWheelDelta::Pixels(0.0, delta * PINCH_PX),
+                    coords: self.pointer_coords(self.pointer_pos),
+                    buttons: self.buttons,
+                    mods,
+                    element: Default::default(),
+                };
+                self.doc.handle_ui_event(UiEvent::Wheel(event));
+            }
             WindowEvent::PanGesture { .. } => {},
             WindowEvent::DoubleTapGesture { .. } => {},
             WindowEvent::RotationGesture { .. } => {},
@@ -1459,6 +1518,9 @@ impl<Rend: WindowRenderer> View<Rend> {
         }
     }
 }
+
+/// FTS: the wheel pixels a pinch's magnification of 1 (twice as big) turns.
+const PINCH_PX: f64 = 150.0;
 
 /// FTS (iOS): the least idle after a frame before the next — the run loop's
 /// turn for touches. A clock's frames (faces, meters) leave more; a document
