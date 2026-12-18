@@ -315,7 +315,8 @@ pub struct AccessibleChild {
     pub value: Option<String>,
     /// Its value as a number in a range, for a slider or a meter.
     pub range: Option<AccessibleRange>,
-    /// Whether it is selected, when it can be.
+    /// Whether it is selected, when it can be; a `switch`, `checkbox` or
+    /// `radio`'s whether it is on (toggled).
     pub selected: Option<bool>,
     /// A name a tool can find it by that does not depend on layout
     /// (`track:3/item:7`), the accessibility tree's author id.
@@ -419,8 +420,14 @@ fn drawn_child_node(child: &AccessibleChild) -> AccessKitNode {
         node.set_min_numeric_value(range.min);
         node.set_max_numeric_value(range.max);
     }
-    if let Some(selected) = child.selected {
-        node.set_selected(selected);
+    // A switch or a toggle is on or off (toggled); anything else that can
+    // be picked is selected or not.
+    match (node.role(), child.selected) {
+        (Role::Switch | Role::CheckBox | Role::RadioButton, Some(on)) => {
+            node.set_toggled(if on { Toggled::True } else { Toggled::False })
+        }
+        (_, Some(selected)) => node.set_selected(selected),
+        (_, None) => {}
     }
     if let Some(name) = &child.name {
         node.set_author_id(name.as_str());
@@ -1049,7 +1056,21 @@ mod tests {
                 },
                 ..Default::default()
             };
-            vec![lane, note]
+            let mute = AccessibleChild {
+                key: 9,
+                parent: Some(1),
+                role: "switch",
+                label: "Bass mute".into(),
+                selected: Some(true),
+                bounds: AccessibleBounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+                ..Default::default()
+            };
+            vec![lane, note, mute]
         }
     }
 
@@ -1089,7 +1110,19 @@ mod tests {
             Some(accesskit::Rect::new(90.0, 110.0, 110.0, 120.0))
         );
         assert!(note.supports_action(accesskit::Action::Click));
-        assert_eq!(lane.children(), &[note_id], "the note sits in its lane");
+        let mute = find(drawn_child_id(canvas, 9)).expect("the switch is in the tree");
+        assert_eq!(mute.role(), accesskit::Role::Switch);
+        assert_eq!(
+            mute.toggled(),
+            Some(accesskit::Toggled::True),
+            "a switch is on, not selected"
+        );
+        assert_eq!(mute.is_selected(), None);
+        assert_eq!(
+            lane.children(),
+            &[note_id, drawn_child_id(canvas, 9)],
+            "the note and the switch sit in its lane"
+        );
         assert_eq!(
             node(&tree, canvas).children(),
             &[lane_id],
