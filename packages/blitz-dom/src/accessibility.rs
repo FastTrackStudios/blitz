@@ -255,6 +255,17 @@ impl BaseDocument {
             set_aria_values(element_data, &mut builder);
             if is_clickable(element_data, role) {
                 builder.add_action(Action::Click);
+                // FTS: a platform adapter drops every generic container,
+                // actions and all: a `<div>` something listens on for a
+                // press is a button to whoever reads the tree.
+                if matches!(role, Role::GenericContainer | Role::Unknown) {
+                    builder.set_role(Role::Button);
+                }
+            } else if role == Role::GenericContainer
+                && element_data.attr(local_name!("aria-label")).is_some()
+            {
+                // A labelled group is kept, so its name is.
+                builder.set_role(Role::Group);
             }
             if node.is_focussable() {
                 builder.add_action(Action::Focus);
@@ -908,6 +919,11 @@ mod tests {
         );
 
         let button = node(&tree, mute);
+        assert_eq!(
+            button.role(),
+            accesskit::Role::Button,
+            "a div listened on is a button, which adapters keep"
+        );
         assert_eq!(button.toggled(), Some(accesskit::Toggled::True));
         assert!(
             button.supports_action(accesskit::Action::Click),
