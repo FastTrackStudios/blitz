@@ -10,9 +10,9 @@
 
 mod application;
 mod bench;
+mod convert_events;
 #[cfg(target_os = "ios")]
 mod display_link;
-mod convert_events;
 mod event;
 mod net;
 mod window;

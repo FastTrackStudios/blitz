@@ -3,6 +3,8 @@ use accesskit::Rect;
 use accesskit_xplat::{Adapter, EventHandler, WindowEvent as AccessKitEvent};
 use blitz_dom::BaseDocument;
 use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
 use winit::{
     event::WindowEvent,
     raw_window_handle::HasWindowHandle,
@@ -13,7 +15,17 @@ use winit::{
 pub struct AccessibilityState {
     // /// Adapter to connect to the [`EventLoop`](`winit::event_loop::EventLoop`).
     adapter: Adapter,
+    /// FTS: when the tree was last sent, and whether something has moved
+    /// since that was not sent for being too soon.
+    sent: Option<Instant>,
+    behind: bool,
 }
+
+/// FTS: the most often a frame sends the tree. A scroll or a widget's own
+/// picture moves what a client sees without changing the document, so
+/// the tree follows frames, not mutations; a playing playhead draws sixty
+/// a second, and a client needs a tenth of that.
+const REFRESH: Duration = Duration::from_millis(100);
 
 struct Handler {
     window_id: WindowId,
@@ -39,12 +51,38 @@ impl AccessibilityState {
                 window.window_handle().unwrap().as_raw(),
                 Arc::new(Handler { window_id, proxy }),
             ),
+            sent: None,
+            behind: false,
         }
     }
     pub fn update_tree(&mut self, doc: &BaseDocument) {
-        let _ = doc;
+        self.sent = Some(Instant::now());
+        self.behind = false;
         self.adapter
             .update_if_active(|| doc.build_accessibility_tree());
+    }
+
+    /// FTS: after something that may have moved what a client sees (a
+    /// frame, a mutation): send the tree, or note that it is behind when
+    /// one went out less than [`REFRESH`] ago.
+    pub fn refresh(&mut self, doc: &BaseDocument, now: Instant) {
+        if self
+            .sent
+            .is_some_and(|sent| now.duration_since(sent) < REFRESH)
+        {
+            self.behind = true;
+            return;
+        }
+        self.update_tree(doc);
+    }
+
+    /// FTS: send the tree if a refresh was held back and has waited long
+    /// enough: called whenever the window wakes, so the last frame of a
+    /// burst is not left out.
+    pub fn catch_up(&mut self, doc: &BaseDocument, now: Instant) {
+        if self.behind {
+            self.refresh(doc, now);
+        }
     }
 
     /// Allows reacting to window events.

@@ -30,7 +30,9 @@ impl Attributes {
 
     /// Whether `name` is set to exactly `value`.
     pub fn has_value(&self, name: &QualName, value: &str) -> bool {
-        self.inner.iter().any(|attr| attr.name == *name && attr.value == value)
+        self.inner
+            .iter()
+            .any(|attr| attr.name == *name && attr.value == value)
     }
 
     pub fn set(&mut self, name: QualName, value: &str) {

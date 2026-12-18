@@ -2798,7 +2798,10 @@ mod test {
         };
         assert!(document.set_focus_to(row));
         document.mutate().remove_and_drop_node(row);
-        assert!(document.set_focus_to(other), "focus moves on without the removed node");
+        assert!(
+            document.set_focus_to(other),
+            "focus moves on without the removed node"
+        );
         assert!(!document.set_focus_to(row), "a removed node takes no focus");
         assert_eq!(document.focus_node_id, Some(other));
     }
