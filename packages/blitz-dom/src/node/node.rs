@@ -1396,9 +1396,13 @@ impl Node {
         // (a knob over the top bar, an EQ ruler over the footswitches).
         // Rooting them here paints them inside this box's clip and scroll
         // offset, which is what a scrolling pane needs.
-        if !matches!(box_style.overflow_x, style::values::computed::Overflow::Visible)
-            || !matches!(box_style.overflow_y, style::values::computed::Overflow::Visible)
-        {
+        if !matches!(
+            box_style.overflow_x,
+            style::values::computed::Overflow::Visible
+        ) || !matches!(
+            box_style.overflow_y,
+            style::values::computed::Overflow::Visible
+        ) {
             return true;
         }
 

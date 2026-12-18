@@ -509,7 +509,9 @@ impl<Rend: WindowRenderer> View<Rend> {
         {
             let inner = self.doc.inner();
             if inner.has_changes() {
-                self.accessibility.update_tree(&inner);
+                self.accessibility.refresh(&inner, Instant::now());
+            } else {
+                self.accessibility.catch_up(&inner, Instant::now());
             }
         }
 
@@ -573,21 +575,36 @@ impl<Rend: WindowRenderer> View<Rend> {
         let (min, idle) = if display {
             (self.pacing.display_frame, IDLE_DISPLAY)
         } else {
-            (self.pacing.min_frame.unwrap_or(Duration::from_millis(16)), IDLE_CLOCK)
+            (
+                self.pacing.min_frame.unwrap_or(Duration::from_millis(16)),
+                IDLE_CLOCK,
+            )
         };
-        let wait = self.pacing.wait_for_next(min, Duration::from_millis(if display { 1 } else { 4 }), idle);
+        let wait = self.pacing.wait_for_next(
+            min,
+            Duration::from_millis(if display { 1 } else { 4 }),
+            idle,
+        );
         // An animation's next frame (a face's lamps, a spring) waits at
         // least as long as the last frame took: animating, the main thread
         // is at most half busy, whatever a frame costs — three amp faces
         // moving at 30 fps on a slow renderer left touches no turn at all.
-        let since_end = self.pacing.last_frame.elapsed().saturating_sub(self.pacing.last_cost);
+        let since_end = self
+            .pacing
+            .last_frame
+            .elapsed()
+            .saturating_sub(self.pacing.last_cost);
         let wait = wait.max(self.pacing.last_cost.saturating_sub(since_end));
         self.send_timer_redraw(wait);
     }
 
     /// A `RequestRedraw` sent after `wait` by the pacer thread; one at a time.
     fn send_timer_redraw(&mut self, wait: Duration) {
-        if self.pacing.pending.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        if self
+            .pacing
+            .pending
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
             return;
         }
         let doc_id = self.doc.id();
@@ -632,7 +649,11 @@ impl<Rend: WindowRenderer> View<Rend> {
         if self.vsync_request() {
             return;
         }
-        if self.pacing.pending.load(std::sync::atomic::Ordering::Acquire) {
+        if self
+            .pacing
+            .pending
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             return;
         }
         self.frame_now();
@@ -670,7 +691,9 @@ impl<Rend: WindowRenderer> View<Rend> {
     /// FTS (iOS): a frame wanted at the next refresh; false without a link.
     #[cfg(target_os = "ios")]
     fn want_vsync_frame(&mut self) -> bool {
-        let Some(link) = self.vsync_link() else { return false };
+        let Some(link) = self.vsync_link() else {
+            return false;
+        };
         link.want();
         self.frame_wanted = true;
         true
@@ -685,7 +708,9 @@ impl<Rend: WindowRenderer> View<Rend> {
             return true;
         }
         let wanted = self.frame_wanted;
-        let Some(link) = self.vsync_link() else { return false };
+        let Some(link) = self.vsync_link() else {
+            return false;
+        };
         if !link.take_tick() {
             return self.want_vsync_frame();
         }
@@ -842,7 +867,11 @@ impl<Rend: WindowRenderer> View<Rend> {
                 }
                 let reuse = layers_only
                     && blitz_paint::paint_composited_widgets(&mut inner, &mut self.renderer, scale);
-                let layers = if reuse { inner.composite.layers.borrow().clone() } else { Vec::new() };
+                let layers = if reuse {
+                    inner.composite.layers.borrow().clone()
+                } else {
+                    Vec::new()
+                };
                 anyrender::composite::begin(reuse, layers);
             }
             self.paint_page = false;
@@ -882,6 +911,8 @@ impl<Rend: WindowRenderer> View<Rend> {
         // its own "changed" and sets it again when it goes on moving (a
         // fling, a playhead): asked before, the answer is the last frame's.
         let is_animating = inner.is_animating();
+        #[cfg(feature = "accessibility")]
+        self.accessibility.refresh(&inner, Instant::now());
         drop(inner);
 
         blitz_traits::LAST_FRAME_MICROS.store(
@@ -915,7 +946,8 @@ impl<Rend: WindowRenderer> View<Rend> {
                 std::process::exit(0);
             }
         }
-        self.pacing.log_frame(self.pacing.last_cost, layers_only, layers);
+        self.pacing
+            .log_frame(self.pacing.last_cost, layers_only, layers);
 
         // FTS: `FTS_FORCE_REDRAW=1` keeps asking for the next frame
         // whether or not the document thinks it is animating, which is
@@ -1043,6 +1075,91 @@ impl<Rend: WindowRenderer> View<Rend> {
         self.accessibility.update_tree(&inner);
     }
 
+    /// FTS: do what an accessibility client (a screen reader, an
+    /// automation tool) asked of a node. A click is a real press and
+    /// release at the node's middle, through the same path as the mouse,
+    /// so it reaches whatever a person's click would, a custom widget's
+    /// gestures included.
+    #[cfg(feature = "accessibility")]
+    pub fn handle_accessibility_action(&mut self, request: &accesskit::ActionRequest) {
+        use accesskit::Action;
+        use blitz_dom::AccessibilityTarget;
+
+        let Some(target) = self.doc.inner().accessibility_target(request.target_node) else {
+            return; // gone since the client read the tree
+        };
+        let focusable = match target {
+            AccessibilityTarget::Element(node) => node,
+            AccessibilityTarget::Drawn { widget, .. } => widget,
+        };
+        match request.action {
+            Action::Click => self.click_accessibility_target(target, MouseButton::Left),
+            Action::ShowContextMenu => self.click_accessibility_target(target, MouseButton::Right),
+            Action::Focus => {
+                self.doc.inner_mut().set_focus_to(focusable);
+            }
+            Action::ScrollIntoView => {
+                self.doc.inner_mut().scroll_node_into_view(focusable);
+            }
+            _ => return, // not offered on any node
+        }
+        self.request_redraw();
+    }
+
+    #[cfg(feature = "accessibility")]
+    fn click_accessibility_target(
+        &mut self,
+        target: blitz_dom::AccessibilityTarget,
+        button: MouseButton,
+    ) {
+        let Some(position) = self.accessibility_target_middle(target) else {
+            return; // no layout yet
+        };
+        for state in [ElementState::Pressed, ElementState::Released] {
+            if state == ElementState::Pressed {
+                self.handle_winit_event(WindowEvent::PointerMoved {
+                    device_id: None,
+                    position,
+                    primary: true,
+                    source: winit::event::PointerSource::Mouse,
+                });
+            }
+            self.handle_winit_event(WindowEvent::PointerButton {
+                device_id: None,
+                state,
+                position,
+                primary: true,
+                button: ButtonSource::Mouse(button),
+                is_macos_activation_click: false,
+            });
+        }
+    }
+
+    /// The middle of `target` in the surface's pixels, where a pointer
+    /// event is measured.
+    #[cfg(feature = "accessibility")]
+    fn accessibility_target_middle(
+        &self,
+        target: blitz_dom::AccessibilityTarget,
+    ) -> Option<PhysicalPosition<f64>> {
+        let inner = self.doc.inner();
+        let (x, y) = match target {
+            blitz_dom::AccessibilityTarget::Element(node) => {
+                let r = inner.get_client_bounding_rect(node)?;
+                (r.x + r.width / 2.0, r.y + r.height / 2.0)
+            }
+            blitz_dom::AccessibilityTarget::Drawn { bounds, .. } => (
+                bounds.x + bounds.width / 2.0,
+                bounds.y + bounds.height / 2.0,
+            ),
+        };
+        let scale = inner.viewport().scale_f64();
+        Some(PhysicalPosition::new(
+            x * scale + f64::from(self.safe_area_insets.left),
+            y * scale + f64::from(self.safe_area_insets.top),
+        ))
+    }
+
     #[cfg(target_arch = "wasm32")]
     const RESIZE_DEBOUNCE_MS: u32 = 100;
 
@@ -1114,7 +1231,9 @@ impl<Rend: WindowRenderer> View<Rend> {
         // which `resolve` sees; dragging over a layer (a face's knob) only
         // changes the layer.
         match &event {
-            WindowEvent::RedrawRequested | WindowEvent::Moved(_) | WindowEvent::ActivationTokenDone { .. } => {}
+            WindowEvent::RedrawRequested
+            | WindowEvent::Moved(_)
+            | WindowEvent::ActivationTokenDone { .. } => {}
             // FTS: a wheel changes the page only through what it causes: a
             // scroll (`take_scrolled`, painted then), or the document
             // changing (a mutation, painted then). A wheel that only moves a

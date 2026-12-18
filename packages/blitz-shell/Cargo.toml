@@ -15,9 +15,14 @@ rust-version.workspace = true
 # but not here, which compiled out freeing a dropped widget's textures and
 # drawing widgets as composited layers.
 default = ["accessibility", "file-dialog", "custom-widget"]
+# FTS: with the Linux adapter. The workspace takes accesskit_xplat without
+# its default features, which left Linux with no adapter at all: the tree
+# was built and nobody on the AT-SPI bus ever saw it.
 accessibility = [
     "dep:accesskit",
     "dep:accesskit_xplat",
+    "accesskit_xplat/accesskit_unix",
+    "accesskit_xplat/async-io",
     "blitz-dom/accessibility",
 ]
 tracing = ["dep:tracing", "blitz-dom/tracing"]

@@ -219,10 +219,15 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                     // release come to it wherever the pointer goes, over
                     // other elements or outside the window.
                     let capture = markup5ever::LocalName::from("data-pointer-capture");
-                    doc.pointer_capture = hover_node_id.filter(|id| doc.custom_widget_nodes.contains(id)).or_else(|| {
-                        let pressed = hover_node_id?;
-                        doc.node_chain(pressed).into_iter().find(|id| doc.get_node(*id).is_some_and(|node| node.attr(capture.clone()).is_some()))
-                    });
+                    doc.pointer_capture = hover_node_id
+                        .filter(|id| doc.custom_widget_nodes.contains(id))
+                        .or_else(|| {
+                            let pressed = hover_node_id?;
+                            doc.node_chain(pressed).into_iter().find(|id| {
+                                doc.get_node(*id)
+                                    .is_some_and(|node| node.attr(capture.clone()).is_some())
+                            })
+                        });
                 }
             }
             UiEvent::PointerUp(event) => {
@@ -274,7 +279,11 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             UiEvent::PointerMove(_) | UiEvent::PointerUp(_) | UiEvent::PointerCancel(_) => {
                 let doc = self.doc.inner();
                 match doc.pointer_capture {
-                    Some(holder) if !target.is_some_and(|under| doc.node_chain(under).contains(&holder)) => Some(holder),
+                    Some(holder)
+                        if !target.is_some_and(|under| doc.node_chain(under).contains(&holder)) =>
+                    {
+                        Some(holder)
+                    }
                     _ => target,
                 }
             }

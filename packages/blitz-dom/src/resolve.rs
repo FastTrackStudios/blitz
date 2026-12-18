@@ -164,7 +164,11 @@ impl BaseDocument {
                     let attrs: Vec<String> = el
                         .attrs
                         .iter()
-                        .filter(|a| a.name.local.starts_with("data-") || &*a.name.local == "class" || &*a.name.local == "id")
+                        .filter(|a| {
+                            a.name.local.starts_with("data-")
+                                || &*a.name.local == "class"
+                                || &*a.name.local == "id"
+                        })
                         .take(2)
                         .map(|a| format!("{}={:.40}", &*a.name.local, a.value))
                         .collect();
@@ -176,7 +180,14 @@ impl BaseDocument {
                     depth += 1;
                     at = node.tree().get(parent).and_then(|p| p.parent);
                 }
-                damaged_log.push((depth, format!("{:?} {} {damage:?}", node.id, what.unwrap_or_else(|| "(text)".into()))));
+                damaged_log.push((
+                    depth,
+                    format!(
+                        "{:?} {} {damage:?}",
+                        node.id,
+                        what.unwrap_or_else(|| "(text)".into())
+                    ),
+                ));
             }
             any_damage |= !damage.is_empty();
             needs_layout |= !(damage - paint_only).is_empty();
@@ -196,7 +207,10 @@ impl BaseDocument {
         // ancestors are restyled with it).
         damaged_log.sort_by(|a, b| b.0.cmp(&a.0));
         for (depth, what) in damaged_log.iter().take(4) {
-            eprintln!("layers: restyled in document {} at depth {depth}: {what}", self.id());
+            eprintln!(
+                "layers: restyled in document {} at depth {depth}: {what}",
+                self.id()
+            );
         }
         // FTS: a keyframe animation of `transform` restyles its node with no
         // damage stylo reports, so the skip below never resolved its

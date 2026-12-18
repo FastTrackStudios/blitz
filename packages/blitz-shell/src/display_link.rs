@@ -88,7 +88,12 @@ impl DisplayLink {
             link.addToRunLoop_forMode(&run_loop, NSRunLoopCommonModes);
         }
         link.setPaused(true);
-        Some(DisplayLink { link, _ticker: ticker, ticked, idle_ticks: 0 })
+        Some(DisplayLink {
+            link,
+            _ticker: ticker,
+            ticked,
+            idle_ticks: 0,
+        })
     }
 
     /// A frame is wanted: the link runs (if it slept).
