@@ -99,6 +99,7 @@ impl BaseDocument {
             .chain(drawn)
             .collect();
         nodes.push((NodeId(u64::MAX), window));
+        cover_children(&mut nodes);
 
         let tree = TreeInfo::new(NodeId(u64::MAX));
         TreeUpdate {
@@ -411,6 +412,54 @@ fn drawn_child_node(child: &AccessibleChild) -> AccessKitNode {
     node.set_bounds(rect(child.bounds));
     node.add_action(Action::Click);
     node
+}
+
+/// FTS: an element whose own box is empty takes the box its children
+/// cover. A page laid out with positioned boxes leaves `<html>` and
+/// `<body>` zero pixels tall; a client that skips what has no area (as an
+/// automation tool skips what is off screen) then never reached anything
+/// under them.
+fn cover_children(nodes: &mut [(NodeId, AccessKitNode)]) {
+    let at: HashMap<NodeId, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _))| (*id, i))
+        .collect();
+    let mut done = vec![false; nodes.len()];
+    for i in 0..nodes.len() {
+        covered(nodes, &at, &mut done, i);
+    }
+}
+
+/// The box node `i` covers, its own or (when empty) its children's,
+/// worked out once and set on it.
+fn covered(
+    nodes: &mut [(NodeId, AccessKitNode)],
+    at: &HashMap<NodeId, usize>,
+    done: &mut [bool],
+    i: usize,
+) -> Option<Rect> {
+    let own = nodes[i].1.bounds();
+    if done[i] || own.is_some_and(|r| r.area() > 0.0) || nodes[i].1.transform().is_some() {
+        done[i] = true;
+        return own;
+    }
+    done[i] = true;
+    let children: Vec<usize> = nodes[i]
+        .1
+        .children()
+        .iter()
+        .filter_map(|id| at.get(id).copied())
+        .collect();
+    let union = children
+        .into_iter()
+        .filter_map(|child| covered(nodes, at, done, child))
+        .filter(|r| r.area() > 0.0)
+        .reduce(|a, b| a.union(b));
+    if let Some(union) = union {
+        nodes[i].1.set_bounds(union);
+    }
+    union.or(own)
 }
 
 fn rect(bounds: AccessibleBounds) -> Rect {
@@ -867,6 +916,35 @@ mod tests {
         assert_eq!(
             button.bounds(),
             Some(accesskit::Rect::new(0.0, 20.0, 30.0, 50.0))
+        );
+    }
+
+    /// A page of positioned boxes leaves `<body>` no height; it takes the
+    /// box of what it holds, so a client that skips what has no area still
+    /// reaches what is in it.
+    #[test]
+    fn an_empty_container_covers_what_it_holds() {
+        let mut panel = crate::NodeId::default();
+        let doc = page(|m| {
+            panel = m.create_element(
+                qual_name!("div"),
+                vec![attr(
+                    "style",
+                    "position:absolute;left:20px;top:30px;width:100px;height:40px",
+                )],
+            );
+            vec![panel]
+        });
+        let body = doc.nodes[panel].parent.expect("the panel is in the body");
+        let tree = doc.build_accessibility_tree();
+        assert_eq!(
+            node(&tree, panel).bounds(),
+            Some(accesskit::Rect::new(20.0, 30.0, 120.0, 70.0))
+        );
+        assert_eq!(
+            node(&tree, body).bounds(),
+            Some(accesskit::Rect::new(20.0, 30.0, 120.0, 70.0)),
+            "the body, laid out 0 px tall, covers its panel"
         );
     }
 
