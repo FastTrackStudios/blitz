@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.87"
 name = "accesskit_unix"
-version = "0.24.0"
+version = "0.24.1"
 authors = ["The AccessKit contributors"]
 build = false
 autolib = false
@@ -50,10 +50,10 @@ name = "accesskit_unix"
 path = "src/lib.rs"
 
 [dependencies.accesskit]
-version = "0.25.1"
+version = "0.25.2"
 
 [dependencies.accesskit_atspi_common]
-version = "0.21.0"
+version = "0.21.1"
 
 [dependencies.async-channel]
 version = "2.1.1"
@@ -83,7 +83,7 @@ optional = true
 version = "1.0"
 
 [dependencies.tokio]
-version = "1.32.0"
+version = "1.54.1"
 features = [
     "macros",
     "net",
@@ -94,7 +94,7 @@ features = [
 optional = true
 
 [dependencies.tokio-stream]
-version = "0.1.14"
+version = "0.1.19"
 optional = true
 
 [dependencies.zbus]

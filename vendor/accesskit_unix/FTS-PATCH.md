@@ -1,4 +1,4 @@
-# accesskit_unix 0.24.0, patched
+# accesskit_unix 0.24.1, patched
 
 The crates.io release, with one method added: `GetRoleName` on the AT-SPI
 `Accessible` interface (`src/atspi/interfaces/accessible.rs`). The adapter
