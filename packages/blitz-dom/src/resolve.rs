@@ -205,7 +205,7 @@ impl BaseDocument {
         self.resolve_damaged = !skip_allowed || any_damage;
         // The deepest restyled elements: where a restyle started (its
         // ancestors are restyled with it).
-        damaged_log.sort_by(|a, b| b.0.cmp(&a.0));
+        damaged_log.sort_by_key(|entry| std::cmp::Reverse(entry.0));
         for (depth, what) in damaged_log.iter().take(4) {
             eprintln!(
                 "layers: restyled in document {} at depth {depth}: {what}",
