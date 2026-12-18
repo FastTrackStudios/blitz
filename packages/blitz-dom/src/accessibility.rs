@@ -267,6 +267,11 @@ impl BaseDocument {
                 // A labelled group is kept, so its name is.
                 builder.set_role(Role::Group);
             }
+            if builder.label().is_none()
+                && let Some(name) = name_from_contents_or_title(node, builder.role())
+            {
+                builder.set_label(name);
+            }
             if node.is_focussable() {
                 builder.add_action(Action::Focus);
             }
@@ -518,6 +523,42 @@ fn set_aria_values(element: &ElementData, node: &mut AccessKitNode) {
     if let Some(id) = element.attr(local_name!("id")) {
         node.set_author_id(id);
     }
+}
+
+/// FTS: a name for an element with no `aria-label`: a control's own text
+/// (a button's, a tab's), else its `title` (the tooltip, which an icon
+/// button carries its name in), as HTML-AAM computes one.
+fn name_from_contents_or_title(node: &BlitzDomNode, role: Role) -> Option<String> {
+    let from_contents = matches!(
+        role,
+        Role::Button
+            | Role::Link
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::Switch
+            | Role::Tab
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::ListBoxOption
+            | Role::TreeItem
+            | Role::Heading
+            | Role::Cell
+            | Role::GridCell
+            | Role::ColumnHeader
+            | Role::RowHeader
+    );
+    if from_contents {
+        let mut text = FlatText::default();
+        node.write_flat_text_content(&mut text);
+        if !text.text.is_empty() {
+            return Some(text.text);
+        }
+    }
+    node.attr(local_name!("title"))
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
 }
 
 /// FTS: whether a client may click it: a control by its role, or any
@@ -823,6 +864,7 @@ mod tests {
             "aria-valuemin" => qual_name!("aria-valuemin"),
             "aria-valuemax" => qual_name!("aria-valuemax"),
             "aria-pressed" => qual_name!("aria-pressed"),
+            "title" => qual_name!("title"),
             "click" => crate::QualName::new(
                 None,
                 crate::Namespace::from(""),
@@ -895,6 +937,7 @@ mod tests {
                     attr("style", "display:block;width:30px;height:30px"),
                     attr("aria-pressed", "true"),
                     attr("click", "<rust func>"),
+                    attr("title", "Mute"),
                 ],
             );
             vec![fader, mute]
@@ -925,6 +968,11 @@ mod tests {
             "a div listened on is a button, which adapters keep"
         );
         assert_eq!(button.toggled(), Some(accesskit::Toggled::True));
+        assert_eq!(
+            button.label(),
+            Some("Mute"),
+            "an icon button is named by its title"
+        );
         assert!(
             button.supports_action(accesskit::Action::Click),
             "a listener makes it clickable"
