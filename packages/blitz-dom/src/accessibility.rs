@@ -1,14 +1,22 @@
 use crate::{
     BaseDocument, ElementData, Node as BlitzDomNode, NodeData, NodeId as BlitzDomNodeId, local_name,
 };
-use accesskit::{Node as AccessKitNode, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{
+    Action, Affine, Node as AccessKitNode, NodeId, Rect, Role, Toggled, TreeId, TreeInfo,
+    TreeUpdate,
+};
+use std::collections::HashMap;
 use style::properties::longhands::visibility;
 use stylo_taffy::CopyStyleGetters;
 
 impl BaseDocument {
     pub fn build_accessibility_tree(&self) -> TreeUpdate {
-        let mut nodes = std::collections::HashMap::new();
+        let mut nodes = HashMap::new();
         let mut window = AccessKitNode::new(Role::Window);
+        // FTS: every node's bounds are in CSS pixels from the viewport's
+        // corner; the window scales them to the surface's pixels, which is
+        // what a client measures the screen in.
+        window.set_transform(Affine::scale(self.viewport().scale_f64()));
         let mut hidden_nodes = std::collections::HashSet::new();
         let mut labelled_by_nodes = Vec::new();
         let mut described_by_nodes = Vec::new();
@@ -81,11 +89,17 @@ impl BaseDocument {
             nodes.insert(node_id, (id, builder));
         }
 
+        #[cfg(feature = "custom-widget")]
+        let drawn = self.drawn_nodes(&mut nodes);
+        #[cfg(not(feature = "custom-widget"))]
+        let drawn = Vec::new();
         let mut nodes: Vec<_> = nodes
             .into_iter()
             .map(|(_, (id, node))| (id, node))
+            .chain(drawn)
             .collect();
         nodes.push((NodeId(u64::MAX), window));
+        cover_children(&mut nodes);
 
         let tree = TreeInfo::new(NodeId(u64::MAX));
         TreeUpdate {
@@ -94,6 +108,76 @@ impl BaseDocument {
             tree: Some(tree),
             focus: NodeId(self.focus_node_id.map(|id| id.as_u64()).unwrap_or(u64::MAX)),
         }
+    }
+
+    /// FTS: the children every shown custom widget says it draws
+    /// ([`crate::Widget::accessible_children`]), each added to its
+    /// widget's node in `nodes`.
+    #[cfg(feature = "custom-widget")]
+    fn drawn_nodes(
+        &self,
+        nodes: &mut HashMap<BlitzDomNodeId, (NodeId, AccessKitNode)>,
+    ) -> Vec<(NodeId, AccessKitNode)> {
+        let mut drawn = Vec::new();
+        for &widget in &self.custom_widget_nodes {
+            let Some((_, widget_node)) = nodes.get_mut(&widget) else {
+                continue; // hidden, or not in the tree
+            };
+            let Some(children) = self.accessible_children_of(widget) else {
+                continue;
+            };
+            drawn.extend(drawn_child_nodes(widget, &children, widget_node));
+        }
+        drawn
+    }
+
+    /// FTS: what the widget at `widget` draws, its bounds moved from the
+    /// widget's corner to the viewport's.
+    #[cfg(feature = "custom-widget")]
+    fn accessible_children_of(&self, widget: BlitzDomNodeId) -> Option<Vec<AccessibleChild>> {
+        let origin = self.get_client_bounding_rect(widget)?;
+        let data = self
+            .get_node(widget)?
+            .element_data()?
+            .custom_widget_data()?;
+        let mut children = data.widget.accessible_children();
+        for child in &mut children {
+            child.bounds.x += origin.x;
+            child.bounds.y += origin.y;
+        }
+        Some(children)
+    }
+
+    /// FTS: what an accessibility client's node id points at, for acting
+    /// on it: an element of the document, or something a custom widget
+    /// draws. `None` when it is gone.
+    pub fn accessibility_target(&self, id: NodeId) -> Option<AccessibilityTarget> {
+        if id.0 & DRAWN_BIT == 0 {
+            let node = BlitzDomNodeId::from_u64(id.0);
+            return self
+                .get_node(node)
+                .map(|_| AccessibilityTarget::Element(node));
+        }
+        self.drawn_target(id)
+    }
+
+    #[cfg(not(feature = "custom-widget"))]
+    fn drawn_target(&self, _id: NodeId) -> Option<AccessibilityTarget> {
+        None
+    }
+
+    #[cfg(feature = "custom-widget")]
+    fn drawn_target(&self, id: NodeId) -> Option<AccessibilityTarget> {
+        self.custom_widget_nodes.iter().find_map(|&widget| {
+            let children = self.accessible_children_of(widget)?;
+            let child = children
+                .into_iter()
+                .find(|child| drawn_child_id(widget, child.key) == id)?;
+            Some(AccessibilityTarget::Drawn {
+                widget,
+                bounds: child.bounds,
+            })
+        })
     }
 
     fn referenced_dom_ids_to_node_ids<'a>(
@@ -168,6 +252,38 @@ impl BaseDocument {
                 builder.set_level(default_level);
             }
 
+            set_aria_values(element_data, &mut builder);
+            if is_clickable(element_data, role) {
+                builder.add_action(Action::Click);
+                // FTS: a platform adapter drops every generic container,
+                // actions and all: a `<div>` something listens on for a
+                // press is a button to whoever reads the tree.
+                if matches!(role, Role::GenericContainer | Role::Unknown) {
+                    builder.set_role(Role::Button);
+                }
+            } else if role == Role::GenericContainer
+                && element_data.attr(local_name!("aria-label")).is_some()
+            {
+                // A labelled group is kept, so its name is.
+                builder.set_role(Role::Group);
+            }
+            if builder.label().is_none()
+                && let Some(name) = name_from_contents_or_title(node, builder.role())
+            {
+                builder.set_label(name);
+            }
+            if node.is_focussable() {
+                builder.add_action(Action::Focus);
+            }
+            if let Some(bounds) = self.get_client_bounding_rect(node.id) {
+                builder.set_bounds(rect(AccessibleBounds {
+                    x: bounds.x,
+                    y: bounds.y,
+                    width: bounds.width,
+                    height: bounds.height,
+                }));
+            }
+
             builder.set_html_tag(name);
         } else if node.is_text_node() {
             builder.set_role(Role::TextRun);
@@ -179,6 +295,312 @@ impl BaseDocument {
 
         (id, builder)
     }
+}
+
+/// FTS: one thing a custom widget draws, as an accessibility client sees it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccessibleChild {
+    /// The child's identity inside its widget, stable from one build of
+    /// the tree to the next (a note's id, not its place in a list), so a
+    /// client's handle on it survives a repaint.
+    pub key: u64,
+    /// The `key` of the child it sits in, or `None` for one directly in
+    /// the widget.
+    pub parent: Option<u64>,
+    /// An ARIA role name: `"button"`, `"slider"`, `"listitem"`, `"row"`…
+    pub role: &'static str,
+    /// What it is called: "C4, bar 3 beat 2".
+    pub label: String,
+    /// Its value in words, when it has one ("-6.0 dB").
+    pub value: Option<String>,
+    /// Its value as a number in a range, for a slider or a meter.
+    pub range: Option<AccessibleRange>,
+    /// Whether it is selected, when it can be; a `switch`, `checkbox` or
+    /// `radio`'s whether it is on (toggled).
+    pub selected: Option<bool>,
+    /// A name a tool can find it by that does not depend on layout
+    /// (`track:3/item:7`), the accessibility tree's author id.
+    pub name: Option<String>,
+    /// Where it is drawn, in CSS pixels from the widget's top-left corner.
+    pub bounds: AccessibleBounds,
+}
+
+/// FTS: a value in a range, as `aria-valuenow`, `-valuemin` and `-valuemax`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AccessibleRange {
+    pub now: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// FTS: a rectangle in CSS pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AccessibleBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// FTS: what an accessibility node stands for, to act on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AccessibilityTarget {
+    /// An element of the document.
+    Element(BlitzDomNodeId),
+    /// Something a custom widget draws, at `bounds` (CSS pixels from the
+    /// viewport's corner).
+    Drawn {
+        widget: BlitzDomNodeId,
+        bounds: AccessibleBounds,
+    },
+}
+
+/// Set on the id of everything a widget draws, never on an element's: a
+/// node id's top bit is its slot version's, which would need a slot
+/// reused 2^31 times.
+const DRAWN_BIT: u64 = 1 << 63;
+
+/// The id of the child `key` of `widget`: the same from one build of the
+/// tree to the next while both live.
+#[cfg(feature = "custom-widget")]
+fn drawn_child_id(widget: BlitzDomNodeId, key: u64) -> NodeId {
+    NodeId(DRAWN_BIT | (mix(widget.as_u64() ^ mix(key)) >> 1))
+}
+
+/// SplitMix64's finaliser: spreads `key`'s bits so two keys that differ in
+/// one bit give unrelated ids.
+#[cfg(feature = "custom-widget")]
+fn mix(key: u64) -> u64 {
+    let mut z = key.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The nodes for what `widget` draws, each a child of its `parent`
+/// among them, or else of `widget_node`.
+#[cfg(feature = "custom-widget")]
+fn drawn_child_nodes(
+    widget: BlitzDomNodeId,
+    children: &[AccessibleChild],
+    widget_node: &mut AccessKitNode,
+) -> Vec<(NodeId, AccessKitNode)> {
+    let position: HashMap<u64, usize> = children
+        .iter()
+        .enumerate()
+        .map(|(at, child)| (child.key, at))
+        .collect();
+    let mut built: Vec<_> = children
+        .iter()
+        .map(|child| (drawn_child_id(widget, child.key), drawn_child_node(child)))
+        .collect();
+    for (at, child) in children.iter().enumerate() {
+        let id = built[at].0;
+        let parent = child
+            .parent
+            .and_then(|key| position.get(&key))
+            .filter(|&&parent| parent != at);
+        match parent {
+            Some(&parent) => built[parent].1.push_child(id),
+            None => widget_node.push_child(id),
+        }
+    }
+    built
+}
+
+#[cfg(feature = "custom-widget")]
+fn drawn_child_node(child: &AccessibleChild) -> AccessKitNode {
+    let mut node = AccessKitNode::new(role_from_name(child.role).unwrap_or(Role::GenericContainer));
+    node.set_label(child.label.as_str());
+    if let Some(value) = &child.value {
+        node.set_value(value.as_str());
+    }
+    if let Some(range) = child.range {
+        node.set_numeric_value(range.now);
+        node.set_min_numeric_value(range.min);
+        node.set_max_numeric_value(range.max);
+    }
+    // A switch or a toggle is on or off (toggled); anything else that can
+    // be picked is selected or not.
+    match (node.role(), child.selected) {
+        (Role::Switch | Role::CheckBox | Role::RadioButton, Some(on)) => {
+            node.set_toggled(if on { Toggled::True } else { Toggled::False })
+        }
+        (_, Some(selected)) => node.set_selected(selected),
+        (_, None) => {}
+    }
+    if let Some(name) = &child.name {
+        node.set_author_id(name.as_str());
+    }
+    node.set_bounds(rect(child.bounds));
+    node.add_action(Action::Click);
+    node
+}
+
+/// FTS: an element whose own box is empty takes the box its children
+/// cover. A page laid out with positioned boxes leaves `<html>` and
+/// `<body>` zero pixels tall; a client that skips what has no area (as an
+/// automation tool skips what is off screen) then never reached anything
+/// under them.
+fn cover_children(nodes: &mut [(NodeId, AccessKitNode)]) {
+    let at: HashMap<NodeId, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _))| (*id, i))
+        .collect();
+    let mut done = vec![false; nodes.len()];
+    for i in 0..nodes.len() {
+        covered(nodes, &at, &mut done, i);
+    }
+}
+
+/// The box node `i` covers, its own or (when empty) its children's,
+/// worked out once and set on it.
+fn covered(
+    nodes: &mut [(NodeId, AccessKitNode)],
+    at: &HashMap<NodeId, usize>,
+    done: &mut [bool],
+    i: usize,
+) -> Option<Rect> {
+    let own = nodes[i].1.bounds();
+    if done[i] || own.is_some_and(|r| r.area() > 0.0) || nodes[i].1.transform().is_some() {
+        done[i] = true;
+        return own;
+    }
+    done[i] = true;
+    let children: Vec<usize> = nodes[i]
+        .1
+        .children()
+        .iter()
+        .filter_map(|id| at.get(id).copied())
+        .collect();
+    let union = children
+        .into_iter()
+        .filter_map(|child| covered(nodes, at, done, child))
+        .filter(|r| r.area() > 0.0)
+        .reduce(|a, b| a.union(b));
+    if let Some(union) = union {
+        nodes[i].1.set_bounds(union);
+    }
+    union.or(own)
+}
+
+fn rect(bounds: AccessibleBounds) -> Rect {
+    Rect::new(
+        bounds.x,
+        bounds.y,
+        bounds.x + bounds.width,
+        bounds.y + bounds.height,
+    )
+}
+
+/// FTS: the ARIA states and values Blitz did not read: a range's value,
+/// a toggle's state, and the element's `id` as a name a tool can find it
+/// by.
+fn set_aria_values(element: &ElementData, node: &mut AccessKitNode) {
+    let number = |name| {
+        element
+            .attr(name)
+            .and_then(|v: &str| v.trim().parse::<f64>().ok())
+    };
+    if let Some(now) = number(local_name!("aria-valuenow")) {
+        node.set_numeric_value(now);
+    }
+    if let Some(min) = number(local_name!("aria-valuemin")) {
+        node.set_min_numeric_value(min);
+    }
+    if let Some(max) = number(local_name!("aria-valuemax")) {
+        node.set_max_numeric_value(max);
+    }
+    if let Some(text) = element.attr(local_name!("aria-valuetext")) {
+        node.set_value(text);
+    }
+    let toggled = element
+        .attr(local_name!("aria-checked"))
+        .or_else(|| element.attr(local_name!("aria-pressed")))
+        .and_then(|state| match state {
+            "true" => Some(Toggled::True),
+            "false" => Some(Toggled::False),
+            "mixed" => Some(Toggled::Mixed),
+            _ => None,
+        });
+    if let Some(toggled) = toggled {
+        node.set_toggled(toggled);
+    }
+    if let Some(id) = element.attr(local_name!("id")) {
+        node.set_author_id(id);
+    }
+}
+
+/// FTS: a name for an element with no `aria-label`: a control's own text
+/// (a button's, a tab's), else its `title` (the tooltip, which an icon
+/// button carries its name in), as HTML-AAM computes one.
+fn name_from_contents_or_title(node: &BlitzDomNode, role: Role) -> Option<String> {
+    let from_contents = matches!(
+        role,
+        Role::Button
+            | Role::Link
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::Switch
+            | Role::Tab
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::ListBoxOption
+            | Role::TreeItem
+            | Role::Heading
+            | Role::Cell
+            | Role::GridCell
+            | Role::ColumnHeader
+            | Role::RowHeader
+    );
+    if from_contents {
+        let mut text = FlatText::default();
+        node.write_flat_text_content(&mut text);
+        if !text.text.is_empty() {
+            return Some(text.text);
+        }
+    }
+    node.attr(local_name!("title"))
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+}
+
+/// FTS: whether a client may click it: a control by its role, or any
+/// element something listens on for a press. Dioxus marks a listener
+/// with an attribute of the event's name, valued `<rust func>`.
+fn is_clickable(element: &ElementData, role: Role) -> bool {
+    const PRESSES: [&str; 6] = [
+        "click",
+        "pointerdown",
+        "pointerup",
+        "mousedown",
+        "mouseup",
+        "dblclick",
+    ];
+    let control = matches!(
+        role,
+        Role::Button
+            | Role::Link
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::Switch
+            | Role::Tab
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::ListBoxOption
+            | Role::TreeItem
+            | Role::ComboBox
+            | Role::DisclosureTriangle
+    );
+    control
+        || element
+            .attrs()
+            .iter()
+            .any(|attr| PRESSES.contains(&&*attr.name.local) && attr.value == "<rust func>")
 }
 
 impl BlitzDomNode {
@@ -212,6 +634,12 @@ impl BlitzDomNode {
     fn write_flat_text_content(&self, out: &mut FlatText) {
         match &self.data {
             NodeData::Text(data) => out.push(&data.content),
+            // FTS: a stylesheet's or a script's text is never anyone's name.
+            NodeData::Element(element)
+                if matches!(
+                    &*element.name.local,
+                    "style" | "script" | "template" | "noscript"
+                ) => {}
             NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
                 for &child_id in &self.children {
                     self.with(child_id).write_flat_text_content(out);
@@ -270,6 +698,7 @@ fn role_from_name(name: &str) -> Option<Role> {
         "option" => Some(Role::ListBoxOption),
         "progressbar" => Some(Role::ProgressIndicator),
         "radio" => Some(Role::RadioButton),
+        "switch" => Some(Role::Switch),
         "scrollbar" => Some(Role::ScrollBar),
         "slider" => Some(Role::Slider),
         "spinbutton" => Some(Role::SpinButton),
@@ -434,9 +863,289 @@ fn role_from_element_data(element_data: &ElementData) -> Option<Role> {
 
 #[cfg(test)]
 mod tests {
+    use super::{AccessibilityTarget, AccessibleBounds, AccessibleChild, drawn_child_id};
     use crate::{Attribute, BaseDocument, DocumentConfig, qual_name};
     use accesskit::NodeId;
     use blitz_traits::shell::{ColorScheme, Viewport};
+
+    fn attr(name: &str, value: &str) -> Attribute {
+        let name = match name {
+            "style" => qual_name!("style"),
+            "id" => qual_name!("id"),
+            "role" => qual_name!("role"),
+            "aria-valuenow" => qual_name!("aria-valuenow"),
+            "aria-valuemin" => qual_name!("aria-valuemin"),
+            "aria-valuemax" => qual_name!("aria-valuemax"),
+            "aria-pressed" => qual_name!("aria-pressed"),
+            "title" => qual_name!("title"),
+            "click" => crate::QualName::new(
+                None,
+                crate::Namespace::from(""),
+                crate::LocalName::from("click"),
+            ),
+            other => panic!("no name for {other}"),
+        };
+        Attribute {
+            name,
+            value: value.to_string(),
+        }
+    }
+
+    /// A document of `<html><body>` with `children` in the body, laid out
+    /// at 400 by 300 and twice the pixels.
+    fn page(
+        children: impl FnOnce(&mut crate::DocumentMutator) -> Vec<crate::NodeId>,
+    ) -> BaseDocument {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 2.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let mut mutator = doc.mutate();
+        let block = || attr("style", "display:block;margin:0");
+        let html = mutator.create_element(qual_name!("html"), vec![block()]);
+        let body = mutator.create_element(qual_name!("body"), vec![block()]);
+        let made = children(&mut mutator);
+        mutator.append_children(body, &made);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+        doc.resolve(0.0);
+        doc
+    }
+
+    fn node(tree: &accesskit::TreeUpdate, id: crate::NodeId) -> &accesskit::Node {
+        tree.nodes
+            .iter()
+            .find(|(n, _)| *n == NodeId(id.as_u64()))
+            .map(|(_, node)| node)
+            .expect("the element is in the tree")
+    }
+
+    /// A client finds an element by where it is drawn and what it holds:
+    /// its box in CSS pixels (the window scales them), a slider's value,
+    /// a toggle's state, its `id`, and a click on anything listened on.
+    #[test]
+    fn an_element_says_where_it_is_and_what_it_holds() {
+        let mut fader = crate::NodeId::default();
+        let mut mute = crate::NodeId::default();
+        let doc = page(|m| {
+            fader = m.create_element(
+                qual_name!("div"),
+                vec![
+                    attr(
+                        "style",
+                        "display:block;margin-left:10px;width:100px;height:20px",
+                    ),
+                    attr("id", "fader-1"),
+                    attr("role", "slider"),
+                    attr("aria-valuenow", "-6"),
+                    attr("aria-valuemin", "-60"),
+                    attr("aria-valuemax", "6"),
+                ],
+            );
+            mute = m.create_element(
+                qual_name!("div"),
+                vec![
+                    attr("style", "display:block;width:30px;height:30px"),
+                    attr("aria-pressed", "true"),
+                    attr("click", "<rust func>"),
+                    attr("title", "Mute"),
+                ],
+            );
+            vec![fader, mute]
+        });
+        let tree = doc.build_accessibility_tree();
+        let window = node(&tree, crate::NodeId::from_u64(u64::MAX));
+        assert_eq!(window.transform(), Some(&accesskit::Affine::scale(2.0)));
+
+        let slider = node(&tree, fader);
+        assert_eq!(slider.role(), accesskit::Role::Slider);
+        assert_eq!(
+            slider.bounds(),
+            Some(accesskit::Rect::new(10.0, 0.0, 110.0, 20.0))
+        );
+        assert_eq!(slider.numeric_value(), Some(-6.0));
+        assert_eq!(slider.min_numeric_value(), Some(-60.0));
+        assert_eq!(slider.max_numeric_value(), Some(6.0));
+        assert_eq!(slider.author_id(), Some("fader-1"));
+        assert!(
+            !slider.supports_action(accesskit::Action::Click),
+            "nothing listens on it"
+        );
+
+        let button = node(&tree, mute);
+        assert_eq!(
+            button.role(),
+            accesskit::Role::Button,
+            "a div listened on is a button, which adapters keep"
+        );
+        assert_eq!(button.toggled(), Some(accesskit::Toggled::True));
+        assert_eq!(
+            button.label(),
+            Some("Mute"),
+            "an icon button is named by its title"
+        );
+        assert!(
+            button.supports_action(accesskit::Action::Click),
+            "a listener makes it clickable"
+        );
+        assert_eq!(
+            button.bounds(),
+            Some(accesskit::Rect::new(0.0, 20.0, 30.0, 50.0))
+        );
+    }
+
+    /// A page of positioned boxes leaves `<body>` no height; it takes the
+    /// box of what it holds, so a client that skips what has no area still
+    /// reaches what is in it.
+    #[test]
+    fn an_empty_container_covers_what_it_holds() {
+        let mut panel = crate::NodeId::default();
+        let doc = page(|m| {
+            panel = m.create_element(
+                qual_name!("div"),
+                vec![attr(
+                    "style",
+                    "position:absolute;left:20px;top:30px;width:100px;height:40px",
+                )],
+            );
+            vec![panel]
+        });
+        let body = doc.nodes[panel].parent.expect("the panel is in the body");
+        let tree = doc.build_accessibility_tree();
+        assert_eq!(
+            node(&tree, panel).bounds(),
+            Some(accesskit::Rect::new(20.0, 30.0, 120.0, 70.0))
+        );
+        assert_eq!(
+            node(&tree, body).bounds(),
+            Some(accesskit::Rect::new(20.0, 30.0, 120.0, 70.0)),
+            "the body, laid out 0 px tall, covers its panel"
+        );
+    }
+
+    struct Notes;
+
+    impl crate::Widget for Notes {
+        fn accessible_children(&self) -> Vec<AccessibleChild> {
+            let lane = AccessibleChild {
+                key: 1,
+                role: "row",
+                label: "Lane C4".into(),
+                bounds: AccessibleBounds {
+                    x: 0.0,
+                    y: 10.0,
+                    width: 200.0,
+                    height: 10.0,
+                },
+                ..Default::default()
+            };
+            let note = AccessibleChild {
+                key: 7,
+                parent: Some(1),
+                role: "gridcell",
+                label: "C4, bar 3 beat 2".into(),
+                selected: Some(true),
+                name: Some("item:2/note:7".into()),
+                bounds: AccessibleBounds {
+                    x: 40.0,
+                    y: 10.0,
+                    width: 20.0,
+                    height: 10.0,
+                },
+                ..Default::default()
+            };
+            let mute = AccessibleChild {
+                key: 9,
+                parent: Some(1),
+                role: "switch",
+                label: "Bass mute".into(),
+                selected: Some(true),
+                bounds: AccessibleBounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+                ..Default::default()
+            };
+            vec![lane, note, mute]
+        }
+    }
+
+    /// What a custom widget draws is in the tree under it, placed where it
+    /// is drawn on the page, and a client's handle on a note finds it again.
+    #[test]
+    fn a_widget_shows_what_it_draws() {
+        let mut canvas = crate::NodeId::default();
+        let mut doc = page(|m| {
+            let spacer = m.create_element(
+                qual_name!("div"),
+                vec![attr("style", "display:block;height:100px")],
+            );
+            canvas = m.create_element(
+                qual_name!("div"),
+                vec![attr(
+                    "style",
+                    "display:block;margin-left:50px;width:300px;height:100px",
+                )],
+            );
+            vec![spacer, canvas]
+        });
+        doc.set_custom_widget(canvas, Box::new(Notes));
+        let tree = doc.build_accessibility_tree();
+
+        let note_id = drawn_child_id(canvas, 7);
+        let lane_id = drawn_child_id(canvas, 1);
+        let find = |id: NodeId| tree.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n);
+        let note = find(note_id).expect("the note is in the tree");
+        let lane = find(lane_id).expect("its lane is in the tree");
+        assert_eq!(note.label(), Some("C4, bar 3 beat 2"));
+        assert_eq!(note.role(), accesskit::Role::GridCell);
+        assert_eq!(note.is_selected(), Some(true));
+        assert_eq!(note.author_id(), Some("item:2/note:7"));
+        assert_eq!(
+            note.bounds(),
+            Some(accesskit::Rect::new(90.0, 110.0, 110.0, 120.0))
+        );
+        assert!(note.supports_action(accesskit::Action::Click));
+        let mute = find(drawn_child_id(canvas, 9)).expect("the switch is in the tree");
+        assert_eq!(mute.role(), accesskit::Role::Switch);
+        assert_eq!(
+            mute.toggled(),
+            Some(accesskit::Toggled::True),
+            "a switch is on, not selected"
+        );
+        assert_eq!(mute.is_selected(), None);
+        assert_eq!(
+            lane.children(),
+            &[note_id, drawn_child_id(canvas, 9)],
+            "the note and the switch sit in its lane"
+        );
+        assert_eq!(
+            node(&tree, canvas).children(),
+            &[lane_id],
+            "the lane sits in the widget"
+        );
+
+        assert_eq!(
+            doc.accessibility_target(note_id),
+            Some(AccessibilityTarget::Drawn {
+                widget: canvas,
+                bounds: AccessibleBounds {
+                    x: 90.0,
+                    y: 110.0,
+                    width: 20.0,
+                    height: 10.0
+                },
+            })
+        );
+        assert_eq!(
+            doc.accessibility_target(NodeId(canvas.as_u64())),
+            Some(AccessibilityTarget::Element(canvas))
+        );
+    }
 
     /// An element made under a `display: none` parent after the last
     /// restyle has style data but no primary style (stylo does not style
