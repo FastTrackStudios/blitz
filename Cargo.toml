@@ -332,3 +332,5 @@ rustc-hash = { workspace = true }
 [patch.crates-io]
 anyrender = { path = "vendor/anyrender" }
 anyrender_vello = { path = "vendor/anyrender_vello" }
+# FTS: AT-SPI's GetRoleName, which the release lacks (vendor/accesskit_unix/FTS-PATCH.md).
+accesskit_unix = { path = "vendor/accesskit_unix" }

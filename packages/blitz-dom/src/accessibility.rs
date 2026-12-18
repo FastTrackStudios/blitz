@@ -627,6 +627,12 @@ impl BlitzDomNode {
     fn write_flat_text_content(&self, out: &mut FlatText) {
         match &self.data {
             NodeData::Text(data) => out.push(&data.content),
+            // FTS: a stylesheet's or a script's text is never anyone's name.
+            NodeData::Element(element)
+                if matches!(
+                    &*element.name.local,
+                    "style" | "script" | "template" | "noscript"
+                ) => {}
             NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
                 for &child_id in &self.children {
                     self.with(child_id).write_flat_text_content(out);
