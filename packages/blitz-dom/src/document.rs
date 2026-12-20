@@ -1172,14 +1172,18 @@ impl BaseDocument {
         let layers = self.composite.placed.borrow();
         let visible = self.composite.visible.borrow();
         // A texture widget that wasn't drawn (culled) changes nothing seen.
-        let seen = |id: &NodeId| visible.contains(id) || !self.composite.widgets.borrow().contains(id);
-        self.custom_widget_nodes.iter().filter(|id| !layers.contains_key(id) && seen(id)).any(|&id| {
-            self.nodes
-                .get(id)
-                .and_then(|n| n.element_data())
-                .and_then(|el| el.custom_widget_data())
-                .is_some_and(|w| w.widget.needs_redraw())
-        })
+        let seen =
+            |id: &NodeId| visible.contains(id) || !self.composite.widgets.borrow().contains(id);
+        self.custom_widget_nodes
+            .iter()
+            .filter(|id| !layers.contains_key(id) && seen(id))
+            .any(|&id| {
+                self.nodes
+                    .get(id)
+                    .and_then(|n| n.element_data())
+                    .and_then(|el| el.custom_widget_data())
+                    .is_some_and(|w| w.widget.needs_redraw())
+            })
     }
 
     /// FTS: the widgets drawn into the page (not as layers) that want a
@@ -1198,8 +1202,18 @@ impl BaseDocument {
                 if !(data.widget.needs_redraw() || data.widget.requires_redraw()) {
                     return None;
                 }
-                let attrs: Vec<String> = el.attrs.iter().filter(|a| a.name.local.starts_with("data-")).map(|a| a.name.local.to_string()).collect();
-                Some(format!("{id} [{}] free {} texture {}", attrs.join(" "), free.contains(&id), data.widget.composite_texture().is_some()))
+                let attrs: Vec<String> = el
+                    .attrs
+                    .iter()
+                    .filter(|a| a.name.local.starts_with("data-"))
+                    .map(|a| a.name.local.to_string())
+                    .collect();
+                Some(format!(
+                    "{id} [{}] free {} texture {}",
+                    attrs.join(" "),
+                    free.contains(&id),
+                    data.widget.composite_texture().is_some()
+                ))
             })
             .collect()
     }
@@ -1903,6 +1917,26 @@ impl BaseDocument {
         }
     }
 
+    /// FTS: whether the press holding the pointer asked for it locked: the
+    /// element holding it, or one it's inside, is marked
+    /// `data-pointer-lock` (a value dragged on past the screen's edge, as
+    /// `requestPointerLock` would: the shell hides the cursor and hands on
+    /// how far it moves).
+    pub fn pointer_lock_wanted(&self) -> bool {
+        #[cfg(feature = "custom-widget")]
+        {
+            let lock = LocalName::from("data-pointer-lock");
+            self.pointer_capture.is_some_and(|held| {
+                self.node_chain(held).into_iter().any(|id| {
+                    self.get_node(id)
+                        .is_some_and(|node| node.attr(lock.clone()).is_some())
+                })
+            })
+        }
+        #[cfg(not(feature = "custom-widget"))]
+        false
+    }
+
     pub fn set_mousedown_node_id(&mut self, node_id: Option<NodeId>) {
         self.mousedown_node_id = node_id.and_then(|id| self.nearest_non_anonymous_ancestor(id));
     }
@@ -1917,7 +1951,10 @@ impl BaseDocument {
         // that closes its menu): nothing to focus, and a focus left on it is
         // stale.
         if !self.nodes.contains_key(focus_node_id) {
-            if self.focus_node_id.is_some_and(|id| !self.nodes.contains_key(id)) {
+            if self
+                .focus_node_id
+                .is_some_and(|id| !self.nodes.contains_key(id))
+            {
                 self.focus_node_id = None;
             }
             return false;
@@ -2093,7 +2130,10 @@ impl BaseDocument {
     /// FTS: whether a pointer event lies outside the window, in the CSS
     /// pixels its client coordinates are in. A held pointer out there keeps
     /// its target instead of being hit-tested (studio#141).
-    pub(crate) fn is_outside_viewport(&self, event: &blitz_traits::events::BlitzPointerEvent) -> bool {
+    pub(crate) fn is_outside_viewport(
+        &self,
+        event: &blitz_traits::events::BlitzPointerEvent,
+    ) -> bool {
         let viewport = self.viewport();
         let scale = viewport.scale().max(f32::EPSILON);
         let (width, height) = viewport.window_size;
@@ -2134,11 +2174,8 @@ impl BaseDocument {
         // FTS: a hit test between a removal and the next layout can find a
         // node that has just been removed (a menu closed under the pointer):
         // that is hovering nothing, and a hover left on one is stale.
-        let live = |doc: &Self, id: NodeId| {
-            doc.nodes
-                .get(id)
-                .is_some_and(|n| n.flags.is_in_document())
-        };
+        let live =
+            |doc: &Self, id: NodeId| doc.nodes.get(id).is_some_and(|n| n.flags.is_in_document());
         let hit = hit.filter(|hit| live(self, hit.node_id));
         if self.hover_node_id.is_some_and(|id| !live(self, id)) {
             self.hover_node_id = None;
@@ -2163,12 +2200,26 @@ impl BaseDocument {
         // old and new ancestors are restyled).
         if std::env::var_os("FTS_LAYERS_LOG").is_some() {
             let name = |id: Option<NodeId>| {
-                id.and_then(|id| self.nodes.get(id)).and_then(|n| n.element_data()).map_or_else(String::new, |el| {
-                    let attrs: Vec<String> = el.attrs.iter().filter(|a| a.name.local.starts_with("data-") || &*a.name.local == "class").take(2).map(|a| format!("{}={:.30}", &*a.name.local, a.value)).collect();
-                    format!("<{} {}>", &*el.name.local, attrs.join(" "))
-                })
+                id.and_then(|id| self.nodes.get(id))
+                    .and_then(|n| n.element_data())
+                    .map_or_else(String::new, |el| {
+                        let attrs: Vec<String> = el
+                            .attrs
+                            .iter()
+                            .filter(|a| {
+                                a.name.local.starts_with("data-") || &*a.name.local == "class"
+                            })
+                            .take(2)
+                            .map(|a| format!("{}={:.30}", &*a.name.local, a.value))
+                            .collect();
+                        format!("<{} {}>", &*el.name.local, attrs.join(" "))
+                    })
             };
-            eprintln!("layers: hover {} -> {}", name(self.hover_node_id), name(hover_node_id));
+            eprintln!(
+                "layers: hover {} -> {}",
+                name(self.hover_node_id),
+                name(hover_node_id)
+            );
         }
 
         // FTS: only what is still in the document: a node detached since the
@@ -2366,12 +2417,17 @@ impl BaseDocument {
         #[cfg(feature = "custom-widget")]
         let custom_widget_is_animating = {
             let layers = self.composite.placed.borrow();
-            self.custom_widget_nodes.iter().filter(|id| !layers.contains_key(id)).any(|&node_id| {
-                self.nodes[node_id]
-                    .element_data()
-                    .and_then(|el| el.custom_widget_data())
-                    .is_some_and(|data| data.widget.requires_redraw() || data.widget.needs_redraw())
-            })
+            self.custom_widget_nodes
+                .iter()
+                .filter(|id| !layers.contains_key(id))
+                .any(|&node_id| {
+                    self.nodes[node_id]
+                        .element_data()
+                        .and_then(|el| el.custom_widget_data())
+                        .is_some_and(|data| {
+                            data.widget.requires_redraw() || data.widget.needs_redraw()
+                        })
+                })
         };
         #[cfg(not(feature = "custom-widget"))]
         let custom_widget_is_animating = false;
@@ -2667,8 +2723,9 @@ impl BaseDocument {
         };
         // Where the node sits in the scroller's content (both positions
         // take the scroller's own offset off, so it cancels).
-        let top = f64::from(target.absolute_position(0.0, 0.0).y - sc.absolute_position(0.0, 0.0).y)
-            + sc.scroll_offset().y;
+        let top =
+            f64::from(target.absolute_position(0.0, 0.0).y - sc.absolute_position(0.0, 0.0).y)
+                + sc.scroll_offset().y;
         let view = f64::from(sc.final_layout().size.height);
         let current = sc.scroll_offset().y;
         if top >= current && top + height <= current + view {
@@ -4110,8 +4167,12 @@ mod viewport_unit_tests {
 
         let mut mutator = doc.mutate();
         let html = mutator.create_element(qual_name!("html"), vec![style("display:block")]);
-        let body = mutator.create_element(qual_name!("body"), vec![style("display:block;margin:0")]);
-        let wide = mutator.create_element(qual_name!("div"), vec![style("display:block;width:50vw;height:10px")]);
+        let body =
+            mutator.create_element(qual_name!("body"), vec![style("display:block;margin:0")]);
+        let wide = mutator.create_element(
+            qual_name!("div"),
+            vec![style("display:block;width:50vw;height:10px")],
+        );
         let hidden = mutator.create_element(qual_name!("div"), vec![style("display:none")]);
         mutator.append_children(body, &[wide, hidden]);
         mutator.append_children(html, &[body]);
@@ -4132,7 +4193,10 @@ mod viewport_unit_tests {
         doc.resolve(0.0);
         let late_data = doc.nodes[late].try_stylo_element_data();
         let unstyled = late_data.is_some_and(|d| d.has_data() && d.primary_styles().is_none());
-        assert!(unstyled, "the setup needs an element with data and no style");
+        assert!(
+            unstyled,
+            "the setup needs an element with data and no style"
+        );
 
         doc.set_viewport(viewport(800));
         doc.resolve(0.0);

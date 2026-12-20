@@ -3,12 +3,12 @@ use std::any::Any;
 use anyrender::ResourceId;
 use blitz_traits::events::UiEvent;
 pub use style::properties::ComputedValues as ComputedStyles;
-// use accesskit::Node as AccessKitNode;
 // use taffy::{LayoutInput, LayoutOutput};
 
 pub use anyrender::{RenderContext, Scene};
 
 use crate::BaseDocument;
+use crate::accessibility::AccessibleChild;
 use crate::layout::replaced::IntrinsicSizes;
 
 impl BaseDocument {
@@ -171,8 +171,18 @@ pub trait Widget {
         Scene::new()
     }
 
-    // TODO: allow for multiple nodes per widget
-    // fn accessibility_tree(&mut self) -> AccessKitNode;
+    /// FTS: what the widget draws that a person or a tool can point at
+    /// (a note, a clip, a fader), for the accessibility tree.
+    ///
+    /// A widget's picture is its own, so without this an accessibility
+    /// client (a screen reader, an automation tool) sees one blank box.
+    /// Asked each time the tree is built; list only what is on screen.
+    /// An activation of a child (a tool's "click") arrives as an ordinary
+    /// press and release at the middle of its `bounds`, so it reaches the
+    /// widget's own hit-testing and gestures like a mouse would.
+    fn accessible_children(&self) -> Vec<AccessibleChild> {
+        Vec::new()
+    }
 
     // TODO: simpler layout mode?
     // fn layout(&mut self, inputs: LayoutInput, styles: &ComputedStyles) -> LayoutOutput;

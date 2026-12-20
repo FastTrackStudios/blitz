@@ -661,7 +661,10 @@ pub(crate) fn handle_pointerup<F: FnMut(DomEvent)>(
             .mousedown_node_id
             .filter(|id| doc.nodes.get(*id).is_some())
             .map_or(target, |down| common_ancestor(doc, down, target));
-        dispatch_event(DomEvent::new(click_target, DomEventData::Click(event.clone())));
+        dispatch_event(DomEvent::new(
+            click_target,
+            DomEventData::Click(event.clone()),
+        ));
     }
 
     // Dispatch a context menu event

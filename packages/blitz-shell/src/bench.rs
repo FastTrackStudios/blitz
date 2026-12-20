@@ -42,15 +42,24 @@ fn parse(script: &str) -> Vec<Step> {
         .filter_map(|step| {
             let mut words = step.split_whitespace();
             let verb = words.next()?;
-            let mut num = || words.next().and_then(|w| w.parse::<f64>().ok()).unwrap_or(0.0);
+            let mut num = || {
+                words
+                    .next()
+                    .and_then(|w| w.parse::<f64>().ok())
+                    .unwrap_or(0.0)
+            };
             Some(match verb {
                 "wait" => Step::Wait(num() as u32),
                 "down" => Step::Down(num(), num()),
                 "move" => Step::Move(num(), num(), num() as u32),
                 "up" => Step::Up,
                 "tap" => Step::Tap(num(), num()),
-                "tapsel" => Step::TapSel(step.trim().trim_start_matches("tapsel").trim().to_owned()),
-                "downsel" => Step::DownSel(step.trim().trim_start_matches("downsel").trim().to_owned()),
+                "tapsel" => {
+                    Step::TapSel(step.trim().trim_start_matches("tapsel").trim().to_owned())
+                }
+                "downsel" => {
+                    Step::DownSel(step.trim().trim_start_matches("downsel").trim().to_owned())
+                }
                 "mark" => Step::Mark(step.trim().trim_start_matches("mark").trim().to_owned()),
                 "quit" => Step::Quit,
                 _ => return None,
@@ -119,7 +128,11 @@ impl Bench {
 
     /// What the finger does this frame, as the window's own events.
     /// `find`: the middle of the first element a selector matches, logical px.
-    pub fn step(&mut self, scale: f64, find: impl Fn(&str) -> Option<(f64, f64)>) -> Vec<WindowEvent> {
+    pub fn step(
+        &mut self,
+        scale: f64,
+        find: impl Fn(&str) -> Option<(f64, f64)>,
+    ) -> Vec<WindowEvent> {
         let mut out = Vec::new();
         while let Some(step) = self.steps.get(self.at).cloned() {
             match step {
@@ -201,7 +214,9 @@ impl Bench {
     /// The records written (`FTS_BENCH_OUT`) and summed up on stderr.
     pub fn finish(&self) {
         if let Some(path) = std::env::var_os("FTS_BENCH_OUT") {
-            let mut csv = String::from("phase,total_us,resolve_us,paint_us,render_us,poll_us,interval_us,page\n");
+            let mut csv = String::from(
+                "phase,total_us,resolve_us,paint_us,render_us,poll_us,interval_us,page\n",
+            );
             for r in &self.records {
                 csv.push_str(&format!(
                     "{},{},{},{},{},{},{},{}\n",
@@ -225,7 +240,12 @@ impl Bench {
         }
         for phase in phases {
             let of = |f: &dyn Fn(&FrameRecord) -> Duration| {
-                let mut v: Vec<f64> = self.records.iter().filter(|r| r.phase == phase).map(|r| f(r).as_secs_f64() * 1000.0).collect();
+                let mut v: Vec<f64> = self
+                    .records
+                    .iter()
+                    .filter(|r| r.phase == phase)
+                    .map(|r| f(r).as_secs_f64() * 1000.0)
+                    .collect();
                 v.sort_by(f64::total_cmp);
                 let at = |p: f64| v[((v.len() as f64 - 1.0) * p).round() as usize];
                 (v.len(), at(0.5), at(0.95), at(1.0))
@@ -252,7 +272,10 @@ fn button(position: PhysicalPosition<f64>, state: ElementState) -> WindowEvent {
         state,
         position,
         primary: true,
-        button: ButtonSource::Touch { finger_id: finger(), force: None },
+        button: ButtonSource::Touch {
+            finger_id: finger(),
+            force: None,
+        },
         is_macos_activation_click: false,
     }
 }
@@ -262,6 +285,9 @@ fn moved(position: PhysicalPosition<f64>) -> WindowEvent {
         device_id: None,
         position,
         primary: true,
-        source: PointerSource::Touch { finger_id: finger(), force: None },
+        source: PointerSource::Touch {
+            finger_id: finger(),
+            force: None,
+        },
     }
 }

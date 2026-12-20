@@ -87,7 +87,11 @@ pub fn snapshot() -> FrameStats {
         // Still say how slow an update was, if one ran since.
         let poll = POLL_WORST.swap(0, Ordering::Relaxed);
         return FrameStats {
-            in_frame_ms: if since == 0 { 0 } else { now.saturating_sub(since) },
+            in_frame_ms: if since == 0 {
+                0
+            } else {
+                now.saturating_sub(since)
+            },
             update_worst_ms: poll as f32 / 1000.0,
             ..FrameStats::default()
         };
@@ -98,7 +102,11 @@ pub fn snapshot() -> FrameStats {
         mean_ms: MEAN_US.load(Ordering::Relaxed) as f32 / 1000.0,
         worst_ms: WORST_US.load(Ordering::Relaxed) as f32 / 1000.0,
         layers: LAYERS.load(Ordering::Relaxed),
-        in_frame_ms: if since == 0 { 0 } else { now.saturating_sub(since) },
+        in_frame_ms: if since == 0 {
+            0
+        } else {
+            now.saturating_sub(since)
+        },
         again_unsettled: WHY_LAST[0].load(Ordering::Relaxed),
         again_animating: WHY_LAST[1].load(Ordering::Relaxed),
         again_widgets: WHY_LAST[2].load(Ordering::Relaxed),
