@@ -1847,7 +1847,10 @@ impl Node {
                 if id == inline_root_id {
                     return false;
                 }
-                match self.with(id).parent {
+                // The inline layout can name a node that has since gone (its
+                // text rebuilt, and an event measured before the next
+                // layout): gone, it isn't in the target.
+                match self.tree().get(id).and_then(|node| node.parent) {
                     Some(parent) => id = parent,
                     None => return false,
                 }
