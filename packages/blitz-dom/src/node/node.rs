@@ -1411,6 +1411,22 @@ impl Node {
         false
     }
 
+    /// Whether what overflows this element is cut off, as blitz-paint cuts it
+    /// (the root element hands its overflow to the viewport).
+    fn clips_overflow(&self) -> bool {
+        use style::values::computed::Overflow;
+        let is_root = self
+            .parent
+            .and_then(|parent| self.tree().get(parent))
+            .is_none_or(|parent| matches!(parent.data, NodeData::Document(_)));
+        !is_root
+            && self.primary_styles().is_some_and(|style| {
+                let style = style.get_box();
+                !matches!(style.overflow_x, Overflow::Visible)
+                    || !matches!(style.overflow_y, Overflow::Visible)
+            })
+    }
+
     /// Whether this node's styles apply an atomic paint effect (opacity, filter,
     /// clip-path, mask) to its subtree.
     pub(crate) fn applies_atomic_paint_effect(&self) -> bool {
@@ -1502,6 +1518,13 @@ impl Node {
             || x > size.width + self.scroll_offset().x as f32
             || y < self.scroll_offset().y as f32
             || y > size.height + self.scroll_offset().y as f32);
+
+        // FTS: what's scrolled or cut out of an element that clips its overflow
+        // isn't drawn, so it takes no press either: a row scrolled under the
+        // bar below a list was pressed through the bar.
+        if !matches_self && self.clips_overflow() {
+            return None;
+        }
 
         let layout = self.final_layout();
         let overflow_rect = layout.scrollable_overflow_rect;
