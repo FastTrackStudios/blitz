@@ -1991,6 +1991,47 @@ mod test {
         assert!(document.hit(10.0, 10.0).is_none());
     }
 
+    /// What a list scrolls out of itself takes no press: the bar over the
+    /// list and the one under it do.
+    #[test]
+    fn a_press_does_not_reach_what_a_scrolling_element_cuts_off() {
+        let mut document = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(200, 200, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = document.root_node().id;
+        let (over, row, under) = {
+            let mut mutator = document.mutate();
+            let mut div = |css: &str| {
+                let style = Attribute {
+                    name: qual_name!("style"),
+                    value: css.into(),
+                };
+                mutator.create_element(qual_name!("div", html), vec![style])
+            };
+            let page = div("height: 200px; display: flex; flex-direction: column");
+            let over = div("flex: none; height: 50px");
+            let list = div("flex: 1 1 0px; min-height: 0; overflow-y: scroll");
+            // Taller than the list both ways, as one scrolled halfway is.
+            let row = div("height: 400px; margin-top: -100px; position: relative");
+            let under = div("flex: none; height: 50px");
+            let html = mutator.create_element(qual_name!("html", html), vec![]);
+            let body = mutator.create_element(qual_name!("body", html), vec![]);
+            mutator.set_style_property(body, "margin", "0");
+            mutator.append_children(list, &[row]);
+            mutator.append_children(page, &[over, list, under]);
+            mutator.append_children(body, &[page]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
+            (over, row, under)
+        };
+        document.resolve(0.0);
+        let hit = |y: f32| document.hit(20.0, y).map(|hit| hit.node_id);
+        assert_eq!(hit(25.0), Some(over), "the bar over the list");
+        assert_eq!(hit(100.0), Some(row), "the list's row");
+        assert_eq!(hit(175.0), Some(under), "the bar under the list");
+    }
+
     #[test]
     fn style_property_mutation_copies_blocks_in_rule_tree() {
         let mut document = BaseDocument::new(DocumentConfig {
