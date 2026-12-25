@@ -239,6 +239,8 @@ impl BaseDocument {
             self.apply_sticky(false);
             self.nodes.bump_geometry_generation();
             timer.record_time("transform");
+
+            self.scrolls_kept_in_range();
             self.build_paint_tree(root_node_id);
             timer.record_time("paint_tree");
         } else {
@@ -268,6 +270,8 @@ impl BaseDocument {
             // Resolve transforms
             self.resolve_transforms(root_node_id, device_changed);
             timer.record_time("transform");
+
+            self.scrolls_kept_in_range();
 
             // Build paint children / stacking contexts for damaged subtrees. Runs
             // after layout and transforms so that stacking-context roots created by
