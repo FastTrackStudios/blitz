@@ -234,6 +234,16 @@ impl<R: RealDom> WriteMutations for StackWriter<'_, R> {
     }
 }
 
+/// FTS: an element with an `onresize` listener, and the size it was last told.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ResizeListener {
+    pub(crate) element_id: ElementId,
+    pub(crate) node_id: NodeId,
+    /// The content box last told, in CSS pixels. Nothing at first, as a
+    /// `ResizeObserver` starts: an element with no size isn't told of it.
+    pub(crate) told: (f32, f32),
+}
+
 /// The state of the Dioxus integration with the RealDom
 #[derive(Debug)]
 pub struct DioxusState {
@@ -243,6 +253,8 @@ pub struct DioxusState {
     pub(crate) event_handler_counts: [u32; 64],
     /// Mounted events queued as elements are mounted
     pub(crate) queued_mounted_events: Vec<ElementId>,
+    /// FTS: elements that hear when layout gives them another size
+    pub(crate) resize_listeners: Vec<ResizeListener>,
     /// Mutations written by the VirtualDom which have not yet been applied to the document
     pub(crate) buffered_mutations: MutationBuffer,
 }
@@ -254,6 +266,7 @@ impl DioxusState {
             stack: StackState::new(root_id),
             event_handler_counts: [0; 64],
             queued_mounted_events: Vec::new(),
+            resize_listeners: Vec::new(),
             buffered_mutations: MutationBuffer::default(),
         }
     }
@@ -275,6 +288,7 @@ impl DioxusState {
             stack,
             event_handler_counts,
             queued_mounted_events,
+            resize_listeners,
             buffered_mutations,
         } = self;
         let mut writer: MutationWriter<'_> = StackWriter::new(
@@ -283,6 +297,7 @@ impl DioxusState {
                 docm: doc.mutate(),
                 event_handler_counts,
                 queued_mounted_events,
+                resize_listeners,
             },
         );
         buffered_mutations.replay(&mut writer);
@@ -303,6 +318,8 @@ pub(crate) struct BlitzBackend<'a> {
     event_handler_counts: &'a mut [u32; 64],
     /// Mounted events queued as elements are mounted
     queued_mounted_events: &'a mut Vec<ElementId>,
+    /// FTS: elements that hear when layout gives them another size
+    resize_listeners: &'a mut Vec<ResizeListener>,
 }
 
 impl RealDom for BlitzBackend<'_> {
@@ -376,6 +393,14 @@ impl RealDom for BlitzBackend<'_> {
             return;
         }
 
+        if name == "resize" {
+            self.resize_listeners.push(ResizeListener {
+                element_id,
+                node_id: node,
+                told: (0.0, 0.0),
+            });
+        }
+
         // We're going to actually set the listener here as a placeholder - in JS this would also be a placeholder
         // we might actually just want to attach the attribute to the root element (delegation)
         let value = BorrowedAttributeValue::Text("<rust func>");
@@ -392,7 +417,11 @@ impl RealDom for BlitzBackend<'_> {
         }
     }
 
-    fn remove_event_listener(&mut self, _node: NodeId, _element_id: ElementId, name: &str) {
+    fn remove_event_listener(&mut self, node: NodeId, _element_id: ElementId, name: &str) {
+        if name == "resize" {
+            self.resize_listeners
+                .retain(|listener| listener.node_id != node);
+        }
         if let Ok(kind) = DomEventKind::from_str(name) {
             let idx = kind.discriminant() as usize;
             self.event_handler_counts[idx] -= 1;

@@ -9,11 +9,11 @@ use blitz_traits::events::{
 use dioxus_html::{
     AnimationData, BeforeInputData, CancelData, ClipboardData, CompositionData, DragData,
     FocusData, FormData, FormValue, HasFileData, HasFocusData, HasFormData, HasKeyboardData,
-    HasMouseData, HasPointerData, HasScrollData, HasTouchData, HasTouchPointData, HasWheelData,
-    HtmlEventConverter, ImageData, KeyboardData, MediaData, MountedData, MountedError,
-    MountedResult, MouseData, PlatformEventData, PointerData, RenderedElementBacking, ResizeData,
-    ScrollBehavior, ScrollData, ScrollLogicalPosition, ScrollToOptions, SelectionData, ToggleData,
-    TouchData, TouchPoint, TransitionData, VisibleData, WheelData,
+    HasMouseData, HasPointerData, HasResizeData, HasScrollData, HasTouchData, HasTouchPointData,
+    HasWheelData, HtmlEventConverter, ImageData, KeyboardData, MediaData, MountedData,
+    MountedError, MountedResult, MouseData, PlatformEventData, PointerData, RenderedElementBacking,
+    ResizeData, ResizeResult, ScrollBehavior, ScrollData, ScrollLogicalPosition, ScrollToOptions,
+    SelectionData, ToggleData, TouchData, TouchPoint, TransitionData, VisibleData, WheelData,
     geometry::{
         ClientPoint, ElementPoint, PagePoint, PixelsRect, PixelsSize, PixelsVector2D, ScreenPoint,
         WheelDelta,
@@ -133,8 +133,8 @@ impl HtmlEventConverter for NativeConverter {
         event.downcast::<NativeWheelData>().unwrap().clone().into()
     }
 
-    fn convert_resize_data(&self, _event: &PlatformEventData) -> ResizeData {
-        unimplemented!("todo: convert_resize_data in dioxus-native. requires support in blitz")
+    fn convert_resize_data(&self, event: &PlatformEventData) -> ResizeData {
+        event.downcast::<NativeResizeData>().unwrap().clone().into()
     }
 
     fn convert_visible_data(&self, _event: &PlatformEventData) -> VisibleData {
@@ -565,6 +565,26 @@ impl HasTouchPointData for NativeTouchPointData {
 #[derive(Clone)]
 pub struct NativeFocusData;
 impl HasFocusData for NativeFocusData {
+    fn as_any(&self) -> &dyn Any {
+        self as &dyn Any
+    }
+}
+
+/// FTS: the size layout gave an element, in CSS pixels.
+#[derive(Clone)]
+pub struct NativeResizeData {
+    pub(crate) border_box: PixelsSize,
+    pub(crate) content_box: PixelsSize,
+}
+impl HasResizeData for NativeResizeData {
+    fn get_border_box_size(&self) -> ResizeResult<PixelsSize> {
+        Ok(self.border_box)
+    }
+
+    fn get_content_box_size(&self) -> ResizeResult<PixelsSize> {
+        Ok(self.content_box)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self as &dyn Any
     }

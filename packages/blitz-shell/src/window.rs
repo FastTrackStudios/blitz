@@ -802,13 +802,26 @@ impl<Rend: WindowRenderer> View<Rend> {
         let animation_time = self.current_animation_time();
         let is_visible = self.is_visible;
 
-        let mut inner = self.doc.inner_mut();
         {
             frame_span!("blitz.resolve");
             let at = Instant::now();
+            let mut inner = self.doc.inner_mut();
             inner.resolve(animation_time);
+            drop(inner);
+            // FTS: elements told of the size this layout gave them (their
+            // `onresize`), and what that changed laid out, before anything
+            // is painted. Bounded, as sizes that keep answering each other
+            // would never settle: the next frame goes on with those.
+            for _ in 0..RESIZE_ROUNDS {
+                if !self.doc.layout_done() {
+                    break;
+                }
+                self.poll_inner();
+                self.doc.inner_mut().resolve(animation_time);
+            }
             bench_resolve = at.elapsed();
         }
+        let mut inner = self.doc.inner_mut();
         // FTS: the element under the pointer restyled (a cursor that follows
         // a held key): the cursor it asks for now, if it differs.
         inner.update_cursor();
@@ -1637,6 +1650,9 @@ impl<Rend: WindowRenderer> View<Rend> {
         }
     }
 }
+
+/// FTS: how often one frame lays out again for what `resize` listeners changed.
+const RESIZE_ROUNDS: usize = 4;
 
 /// FTS: the wheel pixels a pinch's magnification of 1 (twice as big) turns.
 const PINCH_PX: f64 = 150.0;

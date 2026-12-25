@@ -341,6 +341,9 @@ impl BaseDocument {
                     return false;
                 }
                 self.scrolled = true;
+                if !self.scrolled_nodes.contains(&node_id) {
+                    self.scrolled_nodes.push(node_id);
+                }
 
                 let scroll_width = node.scroll_width();
                 let scroll_height = node.scroll_height();
@@ -576,6 +579,43 @@ impl BaseDocument {
             self.scroll_to(node_id, to.x, to.y, ScrollBehavior::Instant);
             self.scroll_waiting = None;
         }
+    }
+
+    /// FTS: what's scrolled past its end, now that its content or its room is
+    /// laid out in another size, is brought back to its end, as a browser
+    /// does. Its `scroll` event waits in [`Self::take_brought_back`].
+    pub(crate) fn scrolls_kept_in_range(&mut self) {
+        let mut scrolled = std::mem::take(&mut self.scrolled_nodes);
+        scrolled.retain(|node_id| {
+            self.nodes
+                .get(*node_id)
+                .is_some_and(|node| *node.scroll_offset() != Point::ZERO)
+        });
+        for &node_id in &scrolled {
+            let target = ScrollTarget::Node(node_id);
+            // Off the page (or not shown) it has no size to be past the end of.
+            if !self.nodes[node_id].has_boxes() {
+                continue;
+            }
+            let (at, min, max) = self.scroll_state(target, true);
+            let kept = Point {
+                x: at.x.clamp(min.x, max.x),
+                y: at.y.clamp(min.y, max.y),
+            };
+            if kept != at {
+                let mut events = Vec::new();
+                self.write_scroll_offset(target, kept, &mut |event| events.push(event));
+                self.brought_back.append(&mut events);
+            }
+        }
+        // Those `write_scroll_offset` just listed are in `scrolled` already.
+        self.scrolled_nodes = scrolled;
+    }
+
+    /// FTS: the `scroll` events of what the last layouts brought back to its
+    /// end, for the host to dispatch.
+    pub fn take_brought_back(&mut self) -> Vec<DomEvent> {
+        std::mem::take(&mut self.brought_back)
     }
 
     /// Scroll an element by the given relative offset in CSS pixels.

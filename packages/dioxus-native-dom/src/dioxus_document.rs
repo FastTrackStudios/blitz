@@ -2,7 +2,7 @@
 use crate::NodeId;
 use crate::events::{
     BlitzKeyboardData, NativeConverter, NativeFocusData, NativeFormData, NativePointerData,
-    NativeScrollData, NativeTouchData, NativeWheelData, NodeHandle,
+    NativeResizeData, NativeScrollData, NativeTouchData, NativeWheelData, NodeHandle,
 };
 use crate::mutation_writer::DioxusState;
 use crate::qual_name;
@@ -12,7 +12,7 @@ use blitz_dom::{
 };
 use blitz_traits::events::{DomEvent, DomEventData, EventState, UiEvent};
 use dioxus_core::{ElementId, Event, VirtualDom};
-use dioxus_html::{PlatformEventData, set_event_converter};
+use dioxus_html::{PlatformEventData, geometry::PixelsSize, set_event_converter};
 use futures_util::task::noop_waker;
 use std::cell::RefCell;
 use std::future::Future;
@@ -202,6 +202,75 @@ impl DioxusDocument {
 
         self.vdom_state.queued_mounted_events = queued_mounted_events;
     }
+
+    /// FTS: what the last layout did to the page's elements is told to them:
+    /// what it brought back to its end is scrolled, and what it gave another
+    /// size is resized. Returns whether any was told.
+    pub(crate) fn flush_layout_events(&mut self) -> bool {
+        let brought_back = self.inner.borrow_mut().take_brought_back();
+        let scrolled = !brought_back.is_empty();
+        for event in brought_back {
+            let handler = DioxusEventHandler {
+                vdom: &mut self.vdom,
+                vdom_state: &mut self.vdom_state,
+            };
+            EventDriver::new(&mut self.inner, handler).handle_dom_event(event);
+        }
+        self.flush_resize_events() || scrolled
+    }
+
+    /// FTS: tell each element with an `onresize` listener the size the last
+    /// layout gave it, if that isn't the size it was last told: what a
+    /// browser's `ResizeObserver` does between layout and paint. Returns
+    /// whether any was told.
+    pub(crate) fn flush_resize_events(&mut self) -> bool {
+        if self.vdom_state.resize_listeners.is_empty() {
+            return false;
+        }
+
+        // The listeners run user code, which may access the document: they
+        // are called once it's no longer borrowed.
+        let mut told = Vec::new();
+        {
+            let inner = self.inner.borrow();
+            self.vdom_state.resize_listeners.retain_mut(|listener| {
+                // Removing an element doesn't remove its listeners one by one.
+                let Some(node) = inner
+                    .get_node(listener.node_id)
+                    .filter(|node| get_dioxus_id(node) == Some(listener.element_id))
+                else {
+                    return false;
+                };
+                let layout = node.final_layout();
+                let content = (
+                    (layout.content_box_width() - layout.scrollbar_size.width).max(0.0),
+                    (layout.content_box_height() - layout.scrollbar_size.height).max(0.0),
+                );
+                if content != listener.told {
+                    listener.told = content;
+                    let data = NativeResizeData {
+                        border_box: PixelsSize::new(
+                            layout.size.width.into(),
+                            layout.size.height.into(),
+                        ),
+                        content_box: PixelsSize::new(content.0.into(), content.1.into()),
+                    };
+                    told.push((listener.element_id, data));
+                }
+                true
+            });
+        }
+
+        let any = !told.is_empty();
+        for (element_id, data) in told {
+            self.vdom.runtime().handle_event(
+                "resize",
+                Event::new(wrap_event_data(data), false),
+                element_id,
+            );
+        }
+        any
+    }
 }
 
 // Implement DocumentLike and required traits for DioxusDocument
@@ -229,6 +298,10 @@ impl Document for DioxusDocument {
         // their own (e.g. JavaScript timers)
         let subdoc_changes = self.inner.borrow_mut().poll_subdocuments(Some(&waker));
 
+        // FTS: for a host that resolves and polls without `layout_done`, and for
+        // a sub-document, whose host's window isn't its own.
+        self.flush_layout_events();
+
         {
             let fut = self.vdom.wait_for_work();
             let mut pinned_fut = pin!(fut);
@@ -249,6 +322,10 @@ impl Document for DioxusDocument {
         self.flush_queued_mounted_events();
 
         true
+    }
+
+    fn layout_done(&mut self) -> bool {
+        self.flush_layout_events()
     }
 
     fn handle_ui_event(&mut self, event: UiEvent) {
@@ -847,5 +924,161 @@ mod tests {
         assert!(is_err(
             mounted.scroll(Default::default(), ScrollBehavior::Instant)
         ));
+    }
+
+    /// FTS: a page whose box takes its width from the test and tells its size
+    /// back, with a border and padding round what it holds.
+    #[derive(Default)]
+    struct Sized {
+        width: Cell<f64>,
+        gone: Cell<bool>,
+        told: RefCell<Vec<((f64, f64), (f64, f64))>>,
+    }
+
+    fn sized_page() -> Element {
+        let state = consume_context::<Rc<Sized>>();
+        let mut seen = use_signal(|| 0.0);
+        let width = state.width.get();
+        rsx!(if !state.gone.get() {
+            div {
+                style: "box-sizing: border-box; width: {width}px; height: 40px; padding: 5px; border: 1px solid black",
+                onresize: move |event| {
+                    let (border, content) = (
+                        event.get_border_box_size().unwrap(),
+                        event.get_content_box_size().unwrap(),
+                    );
+                    state.told.borrow_mut().push((
+                        (border.width, border.height),
+                        (content.width, content.height),
+                    ));
+                    seen.set(content.width);
+                },
+            }
+            p { id: "seen", style: "width: {seen}px; height: 1px" }
+        })
+    }
+
+    fn sized(width: f64) -> (Rc<Sized>, DioxusDocument) {
+        let state = Rc::new(Sized::default());
+        state.width.set(width);
+        let vdom = VirtualDom::new(sized_page).with_root_context(Rc::clone(&state));
+        let mut doc = DioxusDocument::new(vdom, DocumentConfig::default());
+        doc.initial_build();
+        (state, doc)
+    }
+
+    #[test]
+    fn an_element_hears_the_size_layout_gave_it() {
+        let (state, mut doc) = sized(100.0);
+        assert!(!doc.layout_done(), "nothing is laid out yet");
+
+        doc.inner.borrow_mut().resolve(0.0);
+        assert!(doc.layout_done());
+        assert_eq!(state.told.take(), [((100.0, 40.0), (88.0, 28.0))]);
+
+        // What it changed is in the next layout, and it isn't told twice.
+        poll_until_idle(&mut doc);
+        doc.inner.borrow_mut().resolve(0.0);
+        let seen = doc.inner.borrow().query_selector("#seen").unwrap().unwrap();
+        assert_eq!(
+            doc.inner
+                .borrow()
+                .get_node(seen)
+                .unwrap()
+                .final_layout()
+                .size
+                .width,
+            88.0
+        );
+        assert!(!doc.layout_done());
+
+        state.width.set(60.0);
+        rerender(&mut doc);
+        doc.inner.borrow_mut().resolve(0.0);
+        assert!(doc.layout_done());
+        assert_eq!(state.told.take(), [((60.0, 40.0), (48.0, 28.0))]);
+    }
+
+    #[test]
+    fn what_a_layout_leaves_past_its_end_is_brought_back_and_told() {
+        #[derive(Default)]
+        struct State {
+            short: Cell<bool>,
+            told: RefCell<Vec<f64>>,
+        }
+
+        fn app() -> Element {
+            let state = consume_context::<Rc<State>>();
+            let height = if state.short.get() { 130 } else { 500 };
+            rsx!(div {
+                id: "view",
+                style: "height: 100px; overflow: scroll",
+                onscroll: move |event| state.told.borrow_mut().push(event.scroll_top()),
+                div { style: "height: {height}px" }
+            })
+        }
+
+        let state = Rc::new(State::default());
+        let vdom = VirtualDom::new(app).with_root_context(Rc::clone(&state));
+        let mut doc = DioxusDocument::new(
+            vdom,
+            DocumentConfig {
+                viewport: Some(blitz_traits::shell::Viewport::new(
+                    800,
+                    600,
+                    1.0,
+                    blitz_traits::shell::ColorScheme::Light,
+                )),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        doc.inner.borrow_mut().resolve(0.0);
+        let view = doc.inner.borrow().query_selector("#view").unwrap().unwrap();
+        let at =
+            |doc: &DioxusDocument| doc.inner.borrow().get_node(view).unwrap().scroll_offset().y;
+        doc.inner
+            .borrow_mut()
+            .scroll_to(view, 0.0, 300.0, blitz_dom::ScrollBehavior::Instant);
+        doc.inner.borrow_mut().resolve(0.0);
+        assert_eq!(at(&doc), 300.0);
+        assert!(!doc.layout_done(), "in its range it stays");
+
+        state.short.set(true);
+        rerender(&mut doc);
+        doc.inner.borrow_mut().resolve(0.0);
+        assert_eq!(at(&doc), 30.0);
+        assert!(doc.layout_done());
+        assert_eq!(state.told.take(), [30.0]);
+        assert!(!doc.layout_done());
+    }
+
+    #[test]
+    fn a_host_that_only_polls_hears_of_sizes_too() {
+        let (state, mut doc) = sized(100.0);
+        poll_until_idle(&mut doc);
+        doc.inner.borrow_mut().resolve(0.0);
+        poll_until_idle(&mut doc);
+        assert_eq!(state.told.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_element_taken_away_hears_nothing_more() {
+        let (state, mut doc) = sized(100.0);
+        doc.inner.borrow_mut().resolve(0.0);
+        assert!(doc.layout_done());
+        state.gone.set(true);
+        state.told.take();
+        rerender(&mut doc);
+        doc.inner.borrow_mut().resolve(0.0);
+        assert!(!doc.layout_done());
+        assert!(doc.vdom_state.resize_listeners.is_empty());
+
+        // Back again, it's a new element, told from the start.
+        state.gone.set(false);
+        rerender(&mut doc);
+        doc.inner.borrow_mut().resolve(0.0);
+        assert!(doc.layout_done());
+        assert_eq!(state.told.borrow().len(), 1);
     }
 }

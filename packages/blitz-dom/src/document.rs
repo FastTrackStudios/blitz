@@ -231,6 +231,15 @@ pub trait Document: Any + 'static {
         false
     }
 
+    /// FTS: called by the host after a layout and before it's painted, for
+    /// what waits on a size (`resize` listeners). Returns whether anything
+    /// was told: poll and lay out again, for what it changed to be drawn in
+    /// the same frame.
+    fn layout_done(&mut self) -> bool {
+        // Default implementation does nothing
+        false
+    }
+
     /// Get the [`Document`]'s id
     fn id(&self) -> usize {
         self.inner().id
@@ -380,6 +389,11 @@ pub struct BaseDocument {
     /// Where a node was told to scroll to, further than it could: tried once
     /// more when what was changed just before is laid out.
     pub(crate) scroll_waiting: Option<(NodeId, crate::Point<f64>)>,
+    /// FTS: the nodes scrolled away from their start: what a layout may leave
+    /// scrolled past its end.
+    pub(crate) scrolled_nodes: Vec<NodeId>,
+    /// FTS: `scroll` events of what a layout brought back, not told yet.
+    pub(crate) brought_back: Vec<DomEvent>,
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
@@ -617,6 +631,8 @@ impl BaseDocument {
             sticky_nodes: Vec::new(),
             scroll_animation: ScrollAnimationState::None,
             scroll_waiting: None,
+            scrolled_nodes: Vec::new(),
+            brought_back: Vec::new(),
             text_selection: TextSelection::default(),
         };
 
