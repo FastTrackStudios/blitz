@@ -2074,6 +2074,52 @@ mod test {
         );
     }
 
+    /// A layer (a bar over the page, `z-index`) is pressed over all of its
+    /// width when it's only what holds it that was made wider.
+    #[test]
+    fn a_press_reaches_a_layer_whose_parent_was_made_wider() {
+        let mut document = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 400, 2.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = document.root_node().id;
+        let style = |value: &str| Attribute {
+            name: qual_name!("style"),
+            value: value.into(),
+        };
+        let (holder, bar) = {
+            let mut mutator = document.mutate();
+            let bar = mutator.create_element(
+                qual_name!("div", html),
+                vec![style("position: relative; z-index: 3; height: 50px")],
+            );
+            let holder = mutator.create_element(
+                qual_name!("div", html),
+                vec![style("position: absolute; left: 0; top: 0; width: 150px")],
+            );
+            let html = mutator.create_element(qual_name!("html", html), vec![]);
+            let body = mutator.create_element(qual_name!("body", html), vec![]);
+            mutator.append_children(holder, &[bar]);
+            mutator.append_children(body, &[holder]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
+            (holder, bar)
+        };
+        document.resolve(0.0);
+        assert_eq!(document.hit(140.0, 20.0).map(|hit| hit.node_id), Some(bar));
+        document.mutate().set_attribute(
+            holder,
+            qual_name!("style"),
+            "position: absolute; left: 0; top: 0; width: 350px",
+        );
+        document.resolve(0.0);
+        assert_eq!(
+            document.hit(340.0, 20.0).map(|hit| hit.node_id),
+            Some(bar),
+            "beyond the width it had"
+        );
+    }
+
     /// A press on a page drawn twice its size is told in the page's own
     /// units, as a browser's `offsetX` is: also when it's scrolled.
     #[test]

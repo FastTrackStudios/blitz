@@ -148,7 +148,16 @@ impl StackingContext {
             let node = tree.get(child.node_id)?;
             let position = child.position(tree, sc_root_id);
             let location = node.final_layout().location;
-            let mut overflow = *node.scrollable_overflow();
+            // FTS: its own box as laid out now: the overflow is as last
+            // worked out, which a wider parent doesn't have done again.
+            let size = node.final_layout().size;
+            let own = kurbo::Rect::new(
+                0.0,
+                0.0,
+                f64::from(size.width) * scale,
+                f64::from(size.height) * scale,
+            );
+            let mut overflow = node.scrollable_overflow().union(own);
             if let Some(transform) = node.transform().as_deref() {
                 overflow = transform.transform_rect_bbox(overflow);
             }
