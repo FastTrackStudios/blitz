@@ -377,6 +377,9 @@ pub struct BaseDocument {
     pub(crate) sticky_nodes: Vec<NodeId>,
     /// Whether and what kind of scroll animation is currently in progress
     pub(crate) scroll_animation: ScrollAnimationState,
+    /// Where a node was told to scroll to, further than it could: tried once
+    /// more when what was changed just before is laid out.
+    pub(crate) scroll_waiting: Option<(NodeId, crate::Point<f64>)>,
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
@@ -613,6 +616,7 @@ impl BaseDocument {
             scrollbar_activity: HashMap::new(),
             sticky_nodes: Vec::new(),
             scroll_animation: ScrollAnimationState::None,
+            scroll_waiting: None,
             text_selection: TextSelection::default(),
         };
 
