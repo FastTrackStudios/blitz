@@ -2032,6 +2032,60 @@ mod test {
         assert_eq!(hit(175.0), Some(under), "the bar under the list");
     }
 
+    /// A row of keys that becomes part of its parent's row (`flex`, then
+    /// `contents`) and one of its own again: the keys are the parent's to lay
+    /// out, then the row's, and each time where they belong.
+    #[test]
+    fn a_row_that_turns_to_contents_gives_its_children_up() {
+        let style = |value: &str| Attribute {
+            name: qual_name!("style"),
+            value: value.into(),
+        };
+        let mut document = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = document.root_node().id;
+        let (row, key) = {
+            let mut mutator = document.mutate();
+            let bar = style("position: absolute; display: flex; width: 400px; height: 40px");
+            let bar = mutator.create_element(qual_name!("div", html), vec![bar]);
+            let side = style("width: 100px; height: 40px");
+            let side = mutator.create_element(qual_name!("div", html), vec![side]);
+            let row = style("display: flex; width: 200px; padding: 0 30px");
+            let row = mutator.create_element(qual_name!("div", html), vec![row]);
+            // Its own text is wrapped in a box of its own.
+            let text = mutator.create_text_node("a");
+            let key = style("width: 50px; height: 40px");
+            let key = mutator.create_element(qual_name!("div", html), vec![key]);
+            let html = mutator.create_element(qual_name!("html", html), vec![]);
+            let body = mutator.create_element(qual_name!("body", html), vec![]);
+            mutator.append_children(row, &[key, text]);
+            mutator.append_children(bar, &[side, row]);
+            mutator.append_children(body, &[bar]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
+            (row, key)
+        };
+        let left = |document: &BaseDocument| document.get_client_bounding_rect(key).unwrap().x;
+        document.resolve(0.0);
+        let at_first = left(&document);
+        for _ in 0..2 {
+            document
+                .mutate()
+                .set_attribute(row, qual_name!("style"), "display: contents");
+            document.resolve(0.0);
+            assert_eq!(left(&document), at_first - 30.0, "the bar's, unpadded");
+            document.mutate().set_attribute(
+                row,
+                qual_name!("style"),
+                "display: flex; width: 200px; padding: 0 30px",
+            );
+            document.resolve(0.0);
+            assert_eq!(left(&document), at_first, "the row's again");
+        }
+    }
+
     /// A phone turned on its side: what the page now covers takes presses,
     /// though no style of it changed. (Its page is placed absolutely, so
     /// `html` and `body` reach it only by their overflow.)
