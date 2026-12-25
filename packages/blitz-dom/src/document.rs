@@ -2756,6 +2756,48 @@ impl BaseDocument {
         })
     }
 
+    /// The viewport point `client` in `node_id`'s own coordinates, as a mouse
+    /// event's `offsetX`/`offsetY` are: measured from its border box before
+    /// the transforms it is drawn with, its ancestors' included.
+    pub(crate) fn point_in_element(
+        &self,
+        node_id: NodeId,
+        client: crate::util::Point<f32>,
+    ) -> Option<crate::util::Point<f32>> {
+        let mut chain = Vec::new();
+        let mut current = Some(node_id);
+        while let Some(node) = current.and_then(|id| self.nodes.get(id)) {
+            chain.push(node);
+            current = node.containing_block();
+        }
+        if chain.iter().all(|node| node.transform().is_none()) {
+            let rect = self.get_client_bounding_rect(node_id)?;
+            return Some(crate::util::Point {
+                x: client.x - rect.x as f32,
+                y: client.y - rect.y as f32,
+            });
+        }
+        let scale = self.viewport.scale_f64();
+        let scroll = self.viewport_scroll();
+        let mut at = kurbo::Point::new(client.x as f64 + scroll.x, client.y as f64 + scroll.y);
+        for node in chain.into_iter().rev() {
+            let location = node.final_layout().location;
+            at -= kurbo::Vec2::new(location.x as f64, location.y as f64);
+            // Kept in device pixels, about the element's own corner.
+            if let Some(transform) = node.transform().as_deref() {
+                let device = transform.inverse() * (at.to_vec2() * scale).to_point();
+                at = (device.to_vec2() / scale).to_point();
+            }
+            if node.id != node_id {
+                at += kurbo::Vec2::new(node.scroll_offset().x, node.scroll_offset().y);
+            }
+        }
+        Some(crate::util::Point {
+            x: at.x as f32,
+            y: at.y as f32,
+        })
+    }
+
     /// CSSOM View's `offsetLeft`/`offsetTop`/`offsetWidth`/`offsetHeight` as a single rect:
     /// the node's border box, positioned relative to the padding edge of its `offsetParent`
     /// (or to the initial containing block when the `offsetParent` is a non-positioned
