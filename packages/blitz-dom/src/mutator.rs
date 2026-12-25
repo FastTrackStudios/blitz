@@ -2032,6 +2032,48 @@ mod test {
         assert_eq!(hit(175.0), Some(under), "the bar under the list");
     }
 
+    /// A phone turned on its side: what the page now covers takes presses,
+    /// though no style of it changed. (Its page is placed absolutely, so
+    /// `html` and `body` reach it only by their overflow.)
+    #[test]
+    fn a_press_reaches_what_a_wider_window_shows() {
+        let mut document = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 800, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = document.root_node().id;
+        let page = {
+            let mut mutator = document.mutate();
+            let style = Attribute {
+                name: qual_name!("style"),
+                value: "position: absolute; inset: 0".into(),
+            };
+            let page = mutator.create_element(qual_name!("div", html), vec![style]);
+            let html = mutator.create_element(qual_name!("html", html), vec![]);
+            let body = mutator.create_element(qual_name!("body", html), vec![]);
+            mutator.append_children(body, &[page]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
+            page
+        };
+        document.resolve(0.0);
+        assert_eq!(
+            document.hit(390.0, 790.0).map(|hit| hit.node_id),
+            Some(page)
+        );
+        document.viewport_mut().window_size = (800, 400);
+        document.resolve(0.0);
+        assert_eq!(
+            document.hit(390.0, 200.0).map(|hit| hit.node_id),
+            Some(page)
+        );
+        assert_eq!(
+            document.hit(790.0, 200.0).map(|hit| hit.node_id),
+            Some(page),
+            "beyond the width it had"
+        );
+    }
+
     #[test]
     fn style_property_mutation_copies_blocks_in_rule_tree() {
         let mut document = BaseDocument::new(DocumentConfig {
