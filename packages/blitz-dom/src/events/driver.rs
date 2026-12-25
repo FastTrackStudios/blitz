@@ -452,9 +452,12 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         coords: &PointerCoords,
         element: &mut Point<f32>,
     ) {
-        if let Some(rect) = self.doc.inner().get_client_bounding_rect(target) {
-            element.x = coords.client_x - rect.x as f32;
-            element.y = coords.client_y - rect.y as f32;
+        let client = crate::Point {
+            x: coords.client_x,
+            y: coords.client_y,
+        };
+        if let Some(at) = self.doc.inner().point_in_element(target, client) {
+            (element.x, element.y) = (at.x, at.y);
         }
     }
 

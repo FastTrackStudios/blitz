@@ -2074,6 +2074,53 @@ mod test {
         );
     }
 
+    /// A press on a page drawn twice its size is told in the page's own
+    /// units, as a browser's `offsetX` is: also when it's scrolled.
+    #[test]
+    fn a_press_on_what_is_drawn_larger_is_in_its_own_units() {
+        let mut document = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(600, 600, 3.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = document.root_node().id;
+        let (pane, sheet, over) = {
+            let mut mutator = document.mutate();
+            let mut div = |css: &str| {
+                let style = Attribute {
+                    name: qual_name!("style"),
+                    value: css.into(),
+                };
+                mutator.create_element(qual_name!("div", html), vec![style])
+            };
+            let pane = div(
+                "position: absolute; left: 10px; top: 20px; width: 100px; height: 100px; overflow: scroll",
+            );
+            let sheet = div(
+                "position: relative; width: 200px; height: 300px; transform-origin: 0 0; transform: scale(2)",
+            );
+            let over = div("position: absolute; left: 0; top: 0; width: 100%; height: 100%");
+            let html = mutator.create_element(qual_name!("html", html), vec![]);
+            let body = mutator.create_element(qual_name!("body", html), vec![]);
+            mutator.append_children(sheet, &[over]);
+            mutator.append_children(pane, &[sheet]);
+            mutator.append_children(body, &[pane]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
+            (pane, sheet, over)
+        };
+        document.resolve(0.0);
+        let client = crate::util::Point { x: 70.0, y: 60.0 };
+        let on = |document: &BaseDocument, id| {
+            let at = document.point_in_element(id, client).expect("laid out");
+            (at.x, at.y)
+        };
+        assert_eq!(on(&document, over), (30.0, 20.0));
+        assert_eq!(on(&document, sheet), (30.0, 20.0));
+        assert_eq!(on(&document, pane), (60.0, 40.0), "what isn't scaled");
+        *document.nodes[pane].scroll_offset_mut() = crate::Point { x: 0.0, y: 40.0 };
+        assert_eq!(on(&document, over), (30.0, 40.0), "scrolled");
+    }
+
     #[test]
     fn style_property_mutation_copies_blocks_in_rule_tree() {
         let mut document = BaseDocument::new(DocumentConfig {
