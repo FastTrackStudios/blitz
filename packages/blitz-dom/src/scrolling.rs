@@ -173,6 +173,18 @@ impl BaseDocument {
             return end != current;
         }
 
+        // A browser lays out what was changed before it scrolls. Here the
+        // change may still wait for the next pass, and the place asked for
+        // with it: `scroll_waited` goes there then.
+        self.scroll_waiting = match (target, request.amount, request.source) {
+            (ScrollTarget::Node(node_id), ScrollAmount::To(to), ScrollSource::Programmatic)
+                if to != end =>
+            {
+                Some((node_id, to))
+            }
+            _ => None,
+        };
+
         let has_changed = self.write_scroll_offset(target, end, dispatch_event);
 
         // Transfer the delta the target could not consume to the next scroller in the chain.
@@ -555,6 +567,15 @@ impl BaseDocument {
     /// scroll the element cannot consume is discarded rather than transferred to an ancestor.
     pub fn scroll_to(&mut self, node_id: NodeId, x: f64, y: f64, behavior: ScrollBehavior) {
         self.scroll_programmatically(node_id, ScrollAmount::To(Point { x, y }), behavior);
+    }
+
+    /// Go where a node was told to scroll to before what was changed was laid
+    /// out. Once: a place it still can't reach isn't waited for.
+    pub(crate) fn scroll_waited(&mut self) {
+        if let Some((node_id, to)) = self.scroll_waiting.take() {
+            self.scroll_to(node_id, to.x, to.y, ScrollBehavior::Instant);
+            self.scroll_waiting = None;
+        }
     }
 
     /// Scroll an element by the given relative offset in CSS pixels.

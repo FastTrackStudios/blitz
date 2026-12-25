@@ -2120,6 +2120,62 @@ mod test {
         );
     }
 
+    /// A page drawn twice its size is scrolled to its far corner, also when
+    /// it's told to before the size it was just given is laid out.
+    #[test]
+    fn what_is_drawn_larger_scrolls_over_all_of_it() {
+        let mut document = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 800, 2.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = document.root_node().id;
+        let style = |value: &str| Attribute {
+            name: qual_name!("style"),
+            value: value.into(),
+        };
+        let (view, page) = {
+            let mut mutator = document.mutate();
+            let page = mutator.create_element(
+                qual_name!("div", html),
+                vec![style("width: 200px; height: 150px; transform: none")],
+            );
+            let view = mutator.create_element(
+                qual_name!("div", html),
+                vec![style(
+                    "position: absolute; left: 0; top: 0; width: 200px; height: 100px; overflow: auto",
+                )],
+            );
+            let html = mutator.create_element(qual_name!("html", html), vec![]);
+            let body = mutator.create_element(qual_name!("body", html), vec![]);
+            mutator.append_children(view, &[page]);
+            mutator.append_children(body, &[view]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
+            (view, page)
+        };
+        document.resolve(0.0);
+        let to = |document: &mut BaseDocument, x: f64, y: f64| {
+            document.scroll_to(view, x, y, crate::ScrollBehavior::Instant);
+        };
+        let at = |document: &BaseDocument| {
+            let at = document.get_node(view).unwrap().scroll_offset();
+            (at.x, at.y)
+        };
+        to(&mut document, 1000.0, 1000.0);
+        document.resolve(0.0);
+        assert_eq!(at(&document), (0.0, 50.0), "as large as it is");
+
+        let twice = "width: 200px; height: 150px; transform-origin: 0 0; transform: scale(2)";
+        document
+            .mutate()
+            .set_attribute(page, qual_name!("style"), twice);
+        to(&mut document, 120.0, 90.0);
+        document.resolve(0.0);
+        assert_eq!(at(&document), (120.0, 90.0), "told before it was laid out");
+        to(&mut document, 1000.0, 1000.0);
+        assert_eq!(at(&document), (200.0, 200.0), "its far corner");
+    }
+
     /// A press on a page drawn twice its size is told in the page's own
     /// units, as a browser's `offsetX` is: also when it's scrolled.
     #[test]

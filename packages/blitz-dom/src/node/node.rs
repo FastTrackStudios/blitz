@@ -2034,9 +2034,10 @@ impl Node {
         }
         let overflow = taffy::CoreStyle::overflow(&self.layout_style());
         if overflow.x.is_scroll_container() || overflow.y.is_scroll_container() {
+            let drawn = self.drawn_overflow();
             return taffy::Size {
-                width: self.client_width() + layout.scroll_width(),
-                height: self.client_height() + layout.scroll_height(),
+                width: self.client_width() + layout.scroll_width().max(drawn.width),
+                height: self.client_height() + layout.scroll_height().max(drawn.height),
             };
         }
 
@@ -2087,12 +2088,63 @@ impl Node {
         }
     }
 
+    /// How far the boxes this node lays out reach past its padding box to the
+    /// right and down as their transforms draw them: a page drawn larger with
+    /// `scale()` is scrolled over all of it. Layout's own overflow knows no
+    /// transforms. Zero on an axis that scrolls the other way.
+    fn drawn_overflow(&self) -> taffy::Size<f32> {
+        let layout = self.final_layout();
+        let reversed = layout.scrollable_overflow_rect.is_reversed();
+        let (width, height) = (self.client_width() as f64, self.client_height() as f64);
+        let mut past = taffy::Size::<f32>::ZERO;
+        let children = self.layout_children.borrow();
+        let hoisted = self.hoisted_children.borrow();
+        for child in children.iter().flatten().chain(hoisted.iter()) {
+            let Some(child) = self.tree().get(*child) else {
+                continue;
+            };
+            if child.transform().is_none() {
+                continue;
+            }
+            let own = *child.final_layout();
+            let reference_box = Rect::new(
+                Point2D::new(CSSPixelLength::new(0.0), CSSPixelLength::new(0.0)),
+                Size2D::new(
+                    CSSPixelLength::new(own.size.width),
+                    CSSPixelLength::new(own.size.height),
+                ),
+            );
+            let Some(drawn) = child
+                .primary_styles()
+                .and_then(|styles| crate::resolve_2d_transform(styles.get_box(), reference_box))
+            else {
+                continue;
+            };
+            let reach = drawn.transform_rect_bbox(kurbo::Rect::new(
+                0.0,
+                0.0,
+                own.size.width as f64,
+                own.size.height as f64,
+            ));
+            let right = own.location.x as f64 - layout.border.left as f64 + reach.x1 - width;
+            let bottom = own.location.y as f64 - layout.border.top as f64 + reach.y1 - height;
+            if !reversed.x {
+                past.width = past.width.max(right as f32);
+            }
+            if !reversed.y {
+                past.height = past.height.max(bottom as f32);
+            }
+        }
+        past
+    }
+
     /// Signed CSSOM scroll offsets, with zero at the initial scroll position.
     pub(crate) fn scroll_range(&self) -> (crate::Point<f64>, crate::Point<f64>) {
         let layout = self.final_layout();
         let reversed = layout.scrollable_overflow_rect.is_reversed();
-        let width = layout.scroll_width() as f64;
-        let height = layout.scroll_height() as f64;
+        let drawn = self.drawn_overflow();
+        let width = layout.scroll_width().max(drawn.width) as f64;
+        let height = layout.scroll_height().max(drawn.height) as f64;
         (
             crate::Point {
                 x: if reversed.x { -width } else { 0.0 },

@@ -276,6 +276,8 @@ impl BaseDocument {
             timer.record_time("paint_tree");
         }
 
+        self.scroll_waited();
+
         // Clear all damage and dirty flags, walking only subtrees which are
         // marked as (potentially) containing damage.
         let doc_node_id = self.root_node().id;
