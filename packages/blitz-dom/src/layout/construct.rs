@@ -511,6 +511,12 @@ fn collect_layout_children_with_wrap(
         DisplayInside::Contents => {
             doc.nodes[container_node_id]
                 .remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
+            // FTS: with a box until now (`flex` made `contents`), it lets go of
+            // what it laid out, which is its parent's from here on.
+            *doc.nodes[container_node_id].layout_children.get_mut() = None;
+            for block in std::mem::take(&mut doc.nodes[container_node_id].anonymous_blocks) {
+                doc.deallocate_anonymous_block(block);
+            }
             // display:contents is transparent for box generation: hoist the
             // children THEMSELVES (not their layout children) into the
             // parent, recursing only through nested contents nodes.
