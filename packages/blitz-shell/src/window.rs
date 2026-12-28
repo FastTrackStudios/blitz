@@ -878,8 +878,17 @@ impl<Rend: WindowRenderer> View<Rend> {
                         inner.page_widgets_redrawing()
                     );
                 }
+                // Half the time the display gives a frame is the widgets',
+                // the rest the renderer's and the document's.
+                let share = self.pacing.display_frame / 2;
+                let mut room = || started.elapsed() < share;
                 let reuse = layers_only
-                    && blitz_paint::paint_composited_widgets(&mut inner, &mut self.renderer, scale);
+                    && blitz_paint::paint_composited_widgets(
+                        &mut inner,
+                        &mut self.renderer,
+                        scale,
+                        &mut room,
+                    );
                 let layers = if reuse {
                     inner.composite.layers.borrow().clone()
                 } else {

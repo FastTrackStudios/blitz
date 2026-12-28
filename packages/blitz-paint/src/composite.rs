@@ -10,7 +10,10 @@
 //! Page content painted after a layer and over it (a badge on a
 //! visualiser) is *lifted*: recorded into an overlay drawn above the
 //! layer, not into the page, so it stays on top. Content painted over an
-//! overlay is lifted too, keeping the page's order. A layer the page was
+//! overlay is lifted too, keeping the page's order. What is lifted is
+//! painted by the same rules: a widget in a window floating over a canvas
+//! is a layer over that window's overlay, and what the window paints over
+//! the widget afterwards goes in an overlay above it. A layer the page was
 //! painted into (the first paint, before the set was known) becomes one on
 //! the next paint: each paint records the widgets that can be layers.
 
@@ -31,22 +34,47 @@ pub(crate) struct Compositing {
     textures: HashMap<NodeId, ResourceId>,
     /// Widgets to draw as layers this paint (found able last paint).
     compose: HashSet<NodeId>,
-    /// The layers so far, in paint order.
-    layers: RefCell<Vec<Layer>>,
-    /// What shows of each texture layer and overlay so far: content that
-    /// paints over any of it is lifted.
-    above: RefCell<Vec<Rect>>,
-    /// The overlay being recorded (content lifted since the last layer),
-    /// and its bounds.
-    overlay: RefCell<Option<(anyrender::Scene, Rect)>>,
-    /// Painting lifted content into the overlay (no layers, no lifting).
-    lifting: Cell<bool>,
+    /// What goes over the page so far, in paint order.
+    over: RefCell<Vec<Over>>,
+    /// How many of `over` are under what is being painted, the overlay it
+    /// is painted into among them: 0 while it is the page.
+    into: Cell<usize>,
     /// Texture widgets under a transform or an effect.
     blocked: RefCell<HashSet<NodeId>>,
     /// Widgets drawn as layers, and their textures.
     placed: RefCell<HashMap<NodeId, ResourceId>>,
     /// Texture widgets drawn at all (not culled).
     visible: RefCell<HashSet<NodeId>>,
+}
+
+/// One thing drawn over the page.
+enum Over {
+    Texture {
+        layer: Layer,
+        /// What shows of it.
+        shows: Rect,
+    },
+    Overlay {
+        /// Taken out while it is painted into.
+        scene: Option<anyrender::Scene>,
+        /// What was painted in it, piece by piece.
+        pieces: Vec<Rect>,
+    },
+}
+
+impl Over {
+    /// Whether it covers any of `bbox`: a pixel's overlap at least, as boxes
+    /// that merely touch (fractional edges) don't cover each other.
+    fn covers(&self, bbox: Rect) -> bool {
+        let covers = |r: &Rect| {
+            let i = r.intersect(bbox);
+            i.width() >= 1.0 && i.height() >= 1.0
+        };
+        match self {
+            Over::Texture { shows, .. } => covers(shows),
+            Over::Overlay { pieces, .. } => pieces.iter().any(covers),
+        }
+    }
 }
 
 impl Compositing {
@@ -62,10 +90,6 @@ impl Compositing {
     /// (and so not drawn into the page).
     pub(crate) fn place(&self, node: &Node, transform: Affine, size: (f64, f64), clip: Rect) -> bool {
         let node_id = node.id;
-        if self.lifting.get() {
-            self.visible.borrow_mut().insert(node_id);
-            return false;
-        }
         let Some(&resource) = self.textures.get(&node_id) else { return false };
         self.visible.borrow_mut().insert(node_id);
         let [a, b, c, d, _, _] = transform.as_coeffs();
@@ -78,17 +102,17 @@ impl Compositing {
             return false;
         }
         let rect = transform.transform_rect_bbox(Rect::new(0.0, 0.0, size.0, size.1));
-        self.close_overlay();
-        self.above.borrow_mut().push(rect.intersect(clip));
-        self.layers.borrow_mut().push(Layer::Texture { resource, rect, clip, opacity: opacity(node) });
+        let layer = Layer::Texture { resource, rect, clip, opacity: opacity(node) };
+        self.over.borrow_mut().push(Over::Texture { layer, shows: rect.intersect(clip) });
         self.placed.borrow_mut().insert(node_id, resource);
         true
     }
 
     /// Whether an element about to paint over `bbox` (device pixels) must
-    /// be lifted: it paints something, over a layer or an overlay.
+    /// be lifted: it paints something, over a layer or an overlay that
+    /// goes over where it would be painted.
     pub(crate) fn lifts(&self, node: &Node, styles: &ComputedValues, bbox: Rect) -> bool {
-        if self.lifting.get() || self.layers.borrow().is_empty() {
+        if self.over.borrow().len() <= self.into.get() {
             return false;
         }
         // A widget that can be a layer itself goes over the layers below it
@@ -98,22 +122,32 @@ impl Compositing {
         if self.textures.contains_key(&node.id) && self.compose.contains(&node.id) && !self.blocked.borrow().contains(&node.id) {
             return false;
         }
-        // A pixel's overlap at least: boxes that merely touch (fractional
-        // edges) don't cover each other.
-        let over = self.above.borrow().iter().any(|r| {
-            let i = r.intersect(bbox);
-            i.width() >= 1.0 && i.height() >= 1.0
-        });
+        let over = self.over.borrow().iter().skip(self.into.get()).any(|o| o.covers(bbox));
         over && paints_something(node, styles)
     }
 
     /// Paint lifted content (`paint`, which paints the element) into the
-    /// overlay: clipped to `clip`, faded by its ancestors' opacity, its
-    /// bounds `bbox`.
+    /// overlay over everything so far: clipped to `clip`, faded by its
+    /// ancestors' opacity, its bounds `bbox`.
     pub(crate) fn lift(&self, node: &Node, clip: Rect, bbox: Rect, paint: impl FnOnce(&mut anyrender::Scene)) {
-        let mut overlay = self.overlay.borrow_mut().take().unwrap_or_else(|| (anyrender::Scene::new(), Rect::ZERO));
+        let (at, mut scene) = {
+            let mut over = self.over.borrow_mut();
+            let last = over.len().checked_sub(1).filter(|last| *last >= self.into.get());
+            let open = last.and_then(|last| match &mut over[last] {
+                Over::Overlay { scene, pieces } => {
+                    let scene = scene.take()?;
+                    pieces.push(bbox.intersect(clip));
+                    Some((last, scene))
+                }
+                Over::Texture { .. } => None,
+            });
+            open.unwrap_or_else(|| {
+                over.push(Over::Overlay { scene: None, pieces: vec![bbox.intersect(clip)] });
+                (over.len() - 1, anyrender::Scene::new())
+            })
+        };
         let alpha = node.parent.and_then(|p| node.tree().get(p)).map_or(1.0, opacity);
-        overlay.0.push_layer(
+        scene.push_layer(
             peniko::Fill::NonZero,
             peniko::Mix::Normal,
             alpha,
@@ -122,34 +156,36 @@ impl Compositing {
             None,
             None,
         );
-        self.lifting.set(true);
-        paint(&mut overlay.0);
-        self.lifting.set(false);
-        overlay.0.pop_layer();
-        let bbox = bbox.intersect(clip);
-        overlay.1 = if overlay.1.area() > 0.0 { overlay.1.union(bbox) } else { bbox };
-        self.above.borrow_mut().push(bbox);
-        *self.overlay.borrow_mut() = Some(overlay);
+        let into = self.into.replace(at + 1);
+        paint(&mut scene);
+        self.into.set(into);
+        scene.pop_layer();
+        if let Over::Overlay { scene: place, .. } = &mut self.over.borrow_mut()[at] {
+            *place = Some(scene);
+        }
     }
 
-    /// End the overlay being recorded: it goes in the layers here.
-    fn close_overlay(&self) {
-        if let Some((scene, rect)) = self.overlay.borrow_mut().take()
-            && rect.area() > 0.0
-        {
-            let mut layers = self.layers.borrow_mut();
-            let id = layers.iter().filter(|l| matches!(l, Layer::Overlay { .. })).count() as u32;
-            layers.push(Layer::Overlay { id, rect, scene: Some(Rc::new(scene)) });
-        }
+    /// The layers, in paint order.
+    fn layers(over: Vec<Over>) -> Vec<Layer> {
+        let mut overlays = 0..;
+        over.into_iter()
+            .filter_map(|over| match over {
+                Over::Texture { layer, .. } => Some(layer),
+                Over::Overlay { scene, pieces } => {
+                    let rect = pieces.into_iter().filter(|p| p.area() > 0.0).reduce(|a, b| a.union(b))?;
+                    let id = overlays.next()?;
+                    Some(Layer::Overlay { id, rect, scene: scene.map(Rc::new) })
+                }
+            })
+            .collect()
     }
 
     /// After the paint: record which widgets can be layers next time, and
     /// hand the layers to the renderer.
     pub(crate) fn finish(self, doc: &BaseDocument) {
-        self.close_overlay();
         let blocked = self.blocked.into_inner();
         let free: HashSet<NodeId> = self.textures.keys().copied().filter(|id| !blocked.contains(id)).collect();
-        let layers = self.layers.into_inner();
+        let layers = Self::layers(self.over.into_inner());
         doc.composite.unsettled.set(free != self.compose);
         *doc.composite.widgets.borrow_mut() = free;
         *doc.composite.layers.borrow_mut() = layers.iter().map(Layer::reused).collect();
