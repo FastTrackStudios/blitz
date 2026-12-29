@@ -4200,10 +4200,10 @@ pub struct CompositeState {
     /// The last paint changed `widgets`: paint once more.
     pub unsettled: std::cell::Cell<bool>,
     /// Frames that reused the page so far, and in which of them each layer's
-    /// widget was last painted: whose turn it is when there isn't time for
-    /// all of them.
+    /// widget was last painted, and how long that took: whose turn it is when
+    /// there isn't time for all of them.
     pub turn: std::cell::Cell<u64>,
-    pub painted: std::cell::RefCell<std::collections::HashMap<NodeId, u64>>,
+    pub painted: std::cell::RefCell<std::collections::HashMap<NodeId, (u64, std::time::Duration)>>,
 }
 
 #[cfg(test)]

@@ -48,3 +48,4 @@ usvg = { workspace = true, optional = true }
 bytemuck = { workspace = true }
 smallvec = { workspace = true }
 tracing = { workspace = true, optional = true }
+web-time = { workspace = true }

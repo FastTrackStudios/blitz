@@ -1006,6 +1006,7 @@ dependencies = [
  "taffy",
  "tracing",
  "usvg",
+ "web-time",
 ]
 
 [[package]]

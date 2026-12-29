@@ -881,7 +881,7 @@ impl<Rend: WindowRenderer> View<Rend> {
                 // Half the time the display gives a frame is the widgets',
                 // the rest the renderer's and the document's.
                 let share = self.pacing.display_frame / 2;
-                let mut room = || started.elapsed() < share;
+                let mut room = |cost| started.elapsed() + cost < share;
                 let reuse = layers_only
                     && blitz_paint::paint_composited_widgets(
                         &mut inner,
