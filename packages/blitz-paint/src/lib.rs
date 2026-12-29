@@ -147,8 +147,8 @@ fn build_custom_widget_scenes(
 /// time. One there is no room for shows what it showed and goes first in the
 /// next frame (it still needs its redraw, so there is one); what is quicker
 /// may still go after it. Several pictures moving at once take turns rather
-/// than make the frame late together. Widgets side by side in one element are one picture
-/// and go together.
+/// than make the frame late together. Widgets side by side in one element are
+/// one picture and go together.
 #[cfg(feature = "custom-widget")]
 pub fn paint_composited_widgets(
     doc: &mut BaseDocument,
