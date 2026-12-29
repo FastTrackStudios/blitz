@@ -142,49 +142,53 @@ fn build_custom_widget_scenes(
 /// layer can't be drawn as it was (its texture or size changed): paint the
 /// page instead.
 ///
-/// `room`: whether there is time left in this frame, asked before each
-/// widget but the first. One there is no room for shows what it showed and
-/// goes first in the next frame (it still needs its redraw, so there is
-/// one): several pictures moving at once take turns rather than make the
-/// frame late together. Widgets side by side in one element are one picture
+/// `room`: whether there is time left in this frame for something that takes
+/// this long, asked before each widget but the first with what it took last
+/// time. One there is no room for shows what it showed and goes first in the
+/// next frame (it still needs its redraw, so there is one); what is quicker
+/// may still go after it. Several pictures moving at once take turns rather
+/// than make the frame late together. Widgets side by side in one element are one picture
 /// and go together.
 #[cfg(feature = "custom-widget")]
 pub fn paint_composited_widgets(
     doc: &mut BaseDocument,
     render_ctx: &mut impl anyrender::RenderContext,
     scale: f64,
-    room: &mut dyn FnMut() -> bool,
+    room: &mut dyn FnMut(std::time::Duration) -> bool,
 ) -> bool {
     let turns = wanting_layers(doc);
     let turn = doc.composite.turn.get() + 1;
     doc.composite.turn.set(turn);
     let mut ok = true;
-    for (i, widgets) in turns.into_iter().enumerate() {
-        if i > 0 && !room() {
-            break;
+    for (i, (cost, widgets)) in turns.into_iter().enumerate() {
+        if i > 0 && !room(cost) {
+            continue;
         }
         for (node_id, texture) in widgets {
+            let started = web_time::Instant::now();
             match process_custom_widget_node(doc, render_ctx, node_id, scale) {
                 Some((_, Some(now))) => ok &= now == texture,
                 _ => ok = false,
             }
-            doc.composite.painted.borrow_mut().insert(node_id, turn);
+            doc.composite.painted.borrow_mut().insert(node_id, (turn, started.elapsed()));
         }
     }
     ok
 }
 
 /// The layers whose widget has something new to show, those of one element
-/// together, the longest not painted first.
+/// together with what they took last time, the longest not painted first.
 #[cfg(feature = "custom-widget")]
-fn wanting_layers(doc: &BaseDocument) -> Vec<Vec<(NodeId, anyrender::ResourceId)>> {
+#[allow(clippy::type_complexity)]
+fn wanting_layers(doc: &BaseDocument) -> Vec<(std::time::Duration, Vec<(NodeId, anyrender::ResourceId)>)> {
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     let placed = doc.composite.placed.borrow();
     let mut painted = doc.composite.painted.borrow_mut();
     painted.retain(|id, _| placed.contains_key(id));
-    // When its longest waiting was painted, and the widgets.
-    type Turn = (u64, Vec<(NodeId, anyrender::ResourceId)>);
+    // When its longest waiting was painted, what they took, and the widgets.
+    type Turn = (u64, Duration, Vec<(NodeId, anyrender::ResourceId)>);
     let mut turns: BTreeMap<Option<NodeId>, Turn> = BTreeMap::new();
     for (&node_id, &texture) in placed.iter() {
         let Some(node) = doc.get_node(node_id) else { continue };
@@ -193,14 +197,15 @@ fn wanting_layers(doc: &BaseDocument) -> Vec<Vec<(NodeId, anyrender::ResourceId)
         if !widget.is_some_and(|w| w.widget.needs_redraw()) {
             continue;
         }
-        let last = painted.get(&node_id).copied().unwrap_or(0);
-        let (first, widgets) = turns.entry(node.parent).or_insert((last, Vec::new()));
+        let (last, took) = painted.get(&node_id).copied().unwrap_or_default();
+        let (first, cost, widgets) = turns.entry(node.parent).or_insert((last, Duration::ZERO, Vec::new()));
         *first = last.min(*first);
+        *cost += took;
         widgets.push((node_id, texture));
     }
     let mut turns: Vec<_> = turns.into_values().collect();
-    turns.sort_by_key(|(last, _)| *last);
-    turns.into_iter().map(|(_, widgets)| widgets).collect()
+    turns.sort_by_key(|(last, ..)| *last);
+    turns.into_iter().map(|(_, cost, widgets)| (cost, widgets)).collect()
 }
 
 #[cfg(feature = "custom-widget")]
