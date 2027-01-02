@@ -91,6 +91,13 @@ impl BaseDocument {
             nodes.insert(node_id, (id, builder));
         }
 
+        // FTS: what is hidden keeps the document's focus and is not in the
+        // tree, where the focus must be.
+        let focus = self
+            .focus_node_id
+            .and_then(|id| nodes.get(&id))
+            .map_or(NodeId(u64::MAX), |(id, _)| *id);
+
         #[cfg(feature = "custom-widget")]
         let drawn = self.drawn_nodes(&mut nodes);
         #[cfg(not(feature = "custom-widget"))]
@@ -108,7 +115,7 @@ impl BaseDocument {
             tree_id: TreeId::ROOT,
             nodes,
             tree: Some(tree),
-            focus: NodeId(self.focus_node_id.map(|id| id.as_u64()).unwrap_or(u64::MAX)),
+            focus,
         }
     }
 
@@ -1319,6 +1326,32 @@ mod tests {
                 "{label} is reached from the window"
             );
         }
+    }
+
+    /// A focused field whose panel is then hidden is not in the tree; the
+    /// tree's focus must be, or the adapter panics.
+    #[test]
+    fn a_hidden_elements_focus_is_the_windows() {
+        let (mut panel, mut field) = Default::default();
+        let mut doc = page(|m| {
+            panel = m.create_element(qual_name!("div"), vec![attr("style", "display:block")]);
+            field = m.create_element(
+                qual_name!("div"),
+                vec![attr("style", "display:block;width:10px;height:10px")],
+            );
+            m.append_children(panel, &[field]);
+            vec![panel]
+        });
+        assert!(doc.set_focus_to(field));
+        assert_eq!(
+            doc.build_accessibility_tree().focus,
+            NodeId(field.as_u64()),
+            "a shown element's focus is its own"
+        );
+        doc.mutate()
+            .set_attribute(panel, qual_name!("style"), "display:none");
+        doc.resolve(0.0);
+        read_by_a_client(&doc);
     }
 
     /// An element made under a `display: none` parent after the last
