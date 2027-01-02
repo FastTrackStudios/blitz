@@ -6,6 +6,8 @@ use accesskit::{
     TreeUpdate,
 };
 use std::collections::HashMap;
+#[cfg(feature = "custom-widget")]
+use std::collections::HashSet;
 use style::properties::longhands::visibility;
 use stylo_taffy::CopyStyleGetters;
 
@@ -145,6 +147,7 @@ impl BaseDocument {
             child.bounds.x += origin.x;
             child.bounds.y += origin.y;
         }
+        keys_apart(&mut children);
         Some(children)
     }
 
@@ -302,7 +305,8 @@ impl BaseDocument {
 pub struct AccessibleChild {
     /// The child's identity inside its widget, stable from one build of
     /// the tree to the next (a note's id, not its place in a list), so a
-    /// client's handle on it survives a repaint.
+    /// client's handle on it survives a repaint. Children with one key are
+    /// told apart by their order.
     pub key: u64,
     /// The `key` of the child it sits in, or `None` for one directly in
     /// the widget.
@@ -377,6 +381,54 @@ fn mix(key: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// Gives each child with a key an earlier one has a key of its own, made
+/// from that key and how often it came before, so it is the same in every
+/// build while the children's order is. Two takes stacked on one place are
+/// one key to their canvas; a tree with one id twice makes every platform's
+/// adapter panic.
+#[cfg(feature = "custom-widget")]
+fn keys_apart(children: &mut [AccessibleChild]) {
+    let mut taken: HashSet<u64> = children.iter().map(|child| child.key).collect();
+    if taken.len() == children.len() {
+        return;
+    }
+    let mut count: HashMap<u64, u64> = HashMap::new();
+    for child in children {
+        let before = count.entry(child.key).or_default();
+        if *before > 0 {
+            let mut key = mix(child.key ^ mix(*before));
+            while !taken.insert(key) {
+                key = key.wrapping_add(1);
+            }
+            child.key = key;
+        }
+        *before += 1;
+    }
+}
+
+/// Where each child's parent is in `children`, or `None` for one directly
+/// in the widget: one that names no parent, one that isn't there, itself,
+/// or a child that sits in it (a loop, which would hang from nothing).
+#[cfg(feature = "custom-widget")]
+fn parents(children: &[AccessibleChild]) -> Vec<Option<usize>> {
+    let position: HashMap<u64, usize> = children
+        .iter()
+        .enumerate()
+        .map(|(at, child)| (child.key, at))
+        .collect();
+    let mut parents: Vec<Option<usize>> = children
+        .iter()
+        .map(|child| position.get(&child.parent?).copied())
+        .collect();
+    for at in 0..parents.len() {
+        let above = std::iter::successors(parents[at], |&up| parents[up]);
+        if above.take(children.len()).any(|up| up == at) {
+            parents[at] = None;
+        }
+    }
+    parents
+}
+
 /// The nodes for what `widget` draws, each a child of its `parent`
 /// among them, or else of `widget_node`.
 #[cfg(feature = "custom-widget")]
@@ -385,23 +437,14 @@ fn drawn_child_nodes(
     children: &[AccessibleChild],
     widget_node: &mut AccessKitNode,
 ) -> Vec<(NodeId, AccessKitNode)> {
-    let position: HashMap<u64, usize> = children
-        .iter()
-        .enumerate()
-        .map(|(at, child)| (child.key, at))
-        .collect();
     let mut built: Vec<_> = children
         .iter()
         .map(|child| (drawn_child_id(widget, child.key), drawn_child_node(child)))
         .collect();
-    for (at, child) in children.iter().enumerate() {
+    for (at, parent) in parents(children).into_iter().enumerate() {
         let id = built[at].0;
-        let parent = child
-            .parent
-            .and_then(|key| position.get(&key))
-            .filter(|&&parent| parent != at);
         match parent {
-            Some(&parent) => built[parent].1.push_child(id),
+            Some(parent) => built[parent].1.push_child(id),
             None => widget_node.push_child(id),
         }
     }
@@ -1145,6 +1188,137 @@ mod tests {
             doc.accessibility_target(NodeId(canvas.as_u64())),
             Some(AccessibilityTarget::Element(canvas))
         );
+    }
+
+    /// A widget that says it draws these.
+    struct Draws(Vec<AccessibleChild>);
+
+    impl crate::Widget for Draws {
+        fn accessible_children(&self) -> Vec<AccessibleChild> {
+            self.0.clone()
+        }
+    }
+
+    /// A page with one widget that draws `children`, and the widget.
+    fn drawing(children: Vec<AccessibleChild>) -> (BaseDocument, crate::NodeId) {
+        let mut canvas = crate::NodeId::default();
+        let mut doc = page(|m| {
+            canvas = m.create_element(
+                qual_name!("div"),
+                vec![attr("style", "display:block;width:300px;height:100px")],
+            );
+            vec![canvas]
+        });
+        doc.set_custom_widget(canvas, Box::new(Draws(children)));
+        (doc, canvas)
+    }
+
+    /// The child `key` in `parent`, drawn `x` from the widget's left.
+    fn child(key: u64, parent: Option<u64>, label: &str, x: f64) -> AccessibleChild {
+        AccessibleChild {
+            key,
+            parent,
+            role: "gridcell",
+            label: label.into(),
+            bounds: AccessibleBounds {
+                x,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            ..Default::default()
+        }
+    }
+
+    /// What a platform's adapter does with a tree: it panics on a tree
+    /// that isn't one. Gives every node a client reaches from the window,
+    /// by its label.
+    fn read_by_a_client(doc: &BaseDocument) -> Vec<(NodeId, String)> {
+        let tree = accesskit_consumer::Tree::new(doc.build_accessibility_tree(), true);
+        let mut reached = Vec::new();
+        let mut left = vec![tree.state().root()];
+        while let Some(node) = left.pop() {
+            left.extend(node.children());
+            reached.push((node.locate().0, node.label().unwrap_or_default()));
+        }
+        reached
+    }
+
+    /// Two takes stacked on one place, or a note played twice, are one
+    /// key to their canvas. Both are in the tree, a client takes it, and
+    /// its handle on each finds that one; the same after another build.
+    #[test]
+    fn children_with_one_key_are_each_in_the_tree() {
+        let (doc, canvas) = drawing(vec![
+            child(1, None, "Lane", 0.0),
+            child(7, Some(1), "First take", 20.0),
+            child(7, Some(1), "Second take", 40.0),
+            child(7, Some(1), "Third take", 60.0),
+        ]);
+        let reached = read_by_a_client(&doc);
+        assert_eq!(
+            reached,
+            read_by_a_client(&doc),
+            "the same ids from the next build"
+        );
+        for (label, x) in [
+            ("First take", 20.0),
+            ("Second take", 40.0),
+            ("Third take", 60.0),
+        ] {
+            let found: Vec<_> = reached.iter().filter(|(_, l)| l == label).collect();
+            assert_eq!(found.len(), 1, "{label} is in the tree once");
+            let Some(AccessibilityTarget::Drawn { widget, bounds }) =
+                doc.accessibility_target(found[0].0)
+            else {
+                panic!("{label} is found again by its id");
+            };
+            assert_eq!((widget, bounds.x), (canvas, x), "{label}");
+        }
+        assert!(
+            reached
+                .iter()
+                .any(|(id, l)| *id == drawn_child_id(canvas, 7) && l == "First take"),
+            "the first keeps the id it has alone"
+        );
+    }
+
+    /// The key made for a repeated child is never one the widget uses.
+    #[test]
+    fn a_key_made_for_a_repeated_child_is_not_another_childs() {
+        let (made, _) = drawing(vec![child(7, None, "a", 0.0), child(7, None, "b", 0.0)]);
+        let widget = *made.custom_widget_nodes.iter().next().expect("the widget");
+        let second = made.accessible_children_of(widget).expect("its children")[1].key;
+        let (doc, _) = drawing(vec![
+            child(7, None, "a", 0.0),
+            child(7, None, "b", 0.0),
+            child(second, None, "c", 0.0),
+        ]);
+        let drawn = read_by_a_client(&doc);
+        for label in ["a", "b", "c"] {
+            assert_eq!(drawn.iter().filter(|(_, l)| l == label).count(), 1);
+        }
+    }
+
+    /// Children that name each other, or themselves, as their parent are
+    /// still reached from the window: a loop hangs from nothing, and a
+    /// client asking for a node's ancestors would never come to an end.
+    #[test]
+    fn children_that_are_each_others_parents_sit_in_the_widget() {
+        let (doc, _) = drawing(vec![
+            child(5, Some(3), "on the loop", 0.0),
+            child(2, Some(3), "two", 0.0),
+            child(3, Some(2), "three", 0.0),
+            child(4, Some(4), "itself", 0.0),
+            child(4, Some(4), "itself again", 0.0),
+        ]);
+        let reached = read_by_a_client(&doc);
+        for label in ["on the loop", "two", "three", "itself", "itself again"] {
+            assert!(
+                reached.iter().any(|(_, l)| l == label),
+                "{label} is reached from the window"
+            );
+        }
     }
 
     /// An element made under a `display: none` parent after the last

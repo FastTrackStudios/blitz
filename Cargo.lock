@@ -877,6 +877,7 @@ name = "blitz-dom"
 version = "0.3.0-beta.4"
 dependencies = [
  "accesskit",
+ "accesskit_consumer",
  "anyrender",
  "app_units",
  "atomic_refcell",
