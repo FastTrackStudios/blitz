@@ -117,3 +117,8 @@ web-time = { workspace = true }
 # to prevent debug builds from panicking.
 [target.'cfg(any(target_vendor = "apple"))'.dependencies]
 objc2 = { version = "0.6", features = ["disable-encoding-assertions"] }
+
+[dev-dependencies]
+# FTS: what every platform's adapter does with a tree, so a test's tree is
+# one they take.
+accesskit_consumer = "0.39"
